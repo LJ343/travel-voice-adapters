@@ -1,12 +1,12 @@
 # Travel Voice Adapters · 旅行查询与语音终端
 
-本仓库分支分别维护三套 OpenAI 兼容接入。新接入小德语音终端，请从 [Hermes 分支](https://github.com/LJ343/umetrip-openai-adapter/tree/codex/hermes-8003) 开始。
+本仓库分支分别维护三套 OpenAI 兼容接入。新接入小德语音终端，请从 [Hermes 分支](https://github.com/LJ343/travel-voice-adapters/tree/codex/hermes-8003) 开始。
 
 | 分支 | 示例端口 | 用途 |
 | --- | --- | --- |
-| [codex/hermes-8003](https://github.com/LJ343/umetrip-openai-adapter/tree/codex/hermes-8003) | 8003 | Hermes 语音网关、Qwen 工具调度、旅行和地图查询、联网检索、机器人模拟、部署样例及上游补丁 |
-| [main](https://github.com/LJ343/umetrip-openai-adapter/tree/main) | 8000 | 航旅纵横 qianrang 的 SSE、非流式与会话适配 |
-| [codex/flyai](https://github.com/LJ343/umetrip-openai-adapter/tree/codex/flyai) | 8002 | 独立 FlyAI 旅行中转历史归档，保留八类查询、终端会话和回归测试 |
+| [codex/hermes-8003](https://github.com/LJ343/travel-voice-adapters/tree/codex/hermes-8003) | 8003 | Hermes 语音网关、Qwen 工具调度、旅行和地图查询、联网检索、机器人模拟、部署样例及上游补丁 |
+| [main](https://github.com/LJ343/travel-voice-adapters/tree/main) | 8000 | 航旅纵横 qianrang 的 SSE、非流式与会话适配 |
+| [codex/flyai](https://github.com/LJ343/travel-voice-adapters/tree/codex/flyai) | 8002 | 独立 FlyAI 旅行中转历史归档，保留八类查询、终端会话和回归测试 |
 
 每个分支有独立的运行目录、依赖和配置。Hermes 使用自己的查询工具，可独立运行。请单独配置密钥和授权，避免跨服务覆盖。端口和回环地址仅用于示例。带日期的时刻、票价和库存仅说明当时的测试情况。
 
