@@ -2,7 +2,7 @@
 
 将 [FlyAI 官方 Skill](https://github.com/alibaba-flyai/flyai-skill) 的八类旅行查询封装成可多轮聊天的 OpenAI 兼容接口。服务内部通过兼容 OpenAI 工具调用的大模型理解需求、选择命令和组织追问，调用官方 CLI 获取结果；**无需安装 OpenClaw**。
 
-这是独立的 8002 中转归档，保留旧客户端协议和复现方式。新部署参考 [Hermes 语音接入](https://github.com/LJ343/travel-voice-adapters/tree/codex/hermes-8003)，[默认分支](https://github.com/LJ343/travel-voice-adapters) 维护航旅纵横。三套实现分别部署。下方端口仅为本地示例。
+这是独立的 8002 中转归档，保留旧客户端协议和复现方式。新部署参考 [Hermes 语音接入](https://github.com/LJ343/umetrip-openai-adapter/tree/codex/hermes-8003)，[默认分支](https://github.com/LJ343/umetrip-openai-adapter) 维护航旅纵横。三套实现分别部署。下方端口仅为本地示例。
 
 2026-12-24 已对照下线前的应用代码。示例路、门牌、地图标识和测试位置为占位数据，不能用于真实导航。上线前应同步替换知识库、提示词、地点匹配规则和测试数据。运行密钥、日志及对话数据库不随版本分发。
 
@@ -31,7 +31,7 @@
 需要 Python 3.10及以上、Node.js 18及以上，以及支持 OpenAI `tool_calls` 的大模型接口。准备三类独立凭据：大模型 API Key、FlyAI 正式 API Key、调用本中转服务的访问 Key。前两者分别向对应服务申请，第三者由配置脚本生成。
 
 ```bash
-git clone --branch codex/flyai https://github.com/LJ343/travel-voice-adapters.git flyai-openai
+git clone --branch codex/flyai https://github.com/LJ343/umetrip-openai-adapter.git flyai-openai
 cd flyai-openai
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.lock.txt
