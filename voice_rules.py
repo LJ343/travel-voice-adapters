@@ -1,5 +1,7 @@
 """Select speech from this turn's evidence. No cross-session state or network access."""
 import re
+import json
+from pathlib import Path
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
@@ -97,9 +99,29 @@ def named_airports(text):
     return [v for _,v in sorted(pairs)]
 
 
+# Prefecture names from modood/Administrative-divisions-of-China (dist/pc.json).
+# Never use a province as a fallback for a specific airport or a city.
+def _province_index():
+    data = json.loads(Path(__file__).with_name("province_cities.json").read_text(encoding="utf-8"))
+    index = {}
+    for full, cities in data.items():
+        short = re.sub(r"(省|(?:壮族|回族|维吾尔)?自治区)$", "", full)
+        index[full] = frozenset(cities)
+        # A bare name shared with a city is ambiguous. Keep the city constraint.
+        if short not in cities:
+            index[short] = index[full]
+    return index
+
+
+PROVINCES = _province_index()
+
+
 def matches_place(value,seg,side,flight):
     if not value:
         return True
+    if flight and side == 'arr' and value in PROVINCES:
+        city = plain(seg.get('arrCityName')).removesuffix('市').removesuffix('地区')
+        return city in PROVINCES[value]
     code=plain(seg.get(side+'StationCode')).upper()
     if flight:
         specified=named_airports(value)
@@ -158,7 +180,11 @@ def rows_for(tool, items, args, text, now):
         arr=scheduled_time(last.get('arrDateTime'),TZ)
         if not dep or not arr:
             continue
-        if (args.get("dep_date") and dep.date().isoformat()!=args["dep_date"]) or (len(days)==1 and dep.date().isoformat() not in days):
+        day = dep.date().isoformat()
+        if args.get("dep_date_start") or args.get("dep_date_end"):
+            if day < (args.get("dep_date_start") or day) or day > (args.get("dep_date_end") or day):
+                continue
+        elif (args.get("dep_date") and day != args["dep_date"]) or (len(days)==1 and day not in days):
             continue
         if (re.search("现在出发|现在就走|接下来|还没起飞|还能赶上",text) and dep<=now):
             continue
@@ -203,6 +229,47 @@ def route_highlights(rows, flight):
         price = f"，参考价{cost:g}元" if cost is not None else ""
         lines.append(f"{'、'.join(labels)}：{dep.month}月{dep.day}日 {path}，全程{minutes}分钟{price}。")
     return f"本次{len(rows)}条候选中的代表行程，分别按标签说明：" + "\n".join(lines)
+
+
+def flight_evidence(rows):
+    """Compact comparison facts from eligible itineraries, before speech truncation."""
+    if not rows:
+        return {}
+    priced = [r for r in rows if r[2] is not None]
+    fastest = min(rows, key=lambda r: r[1] - r[0])
+    lowest = min(priced, key=lambda r: r[2]) if priced else None
+    # Preserve the first suggestions, both extrema and destination diversity.
+    selected = {}
+    def include(row):
+        if row is not None and len(selected) < 10:
+            selected.setdefault(id(row), row)
+    for row in rows[:3]:
+        include(row)
+    include(lowest)
+    include(fastest)
+    cities = {}
+    for row in rows:
+        cities.setdefault(plain(row[4][-1].get("arrCityName")), row)
+    for row in (*cities.values(), *rows):
+        include(row)
+    facts = []
+    for row in selected.values():
+        dep, arr, price, _, segments = row
+        path = " / ".join(
+            f"{plain(s.get('marketingTransportNo'))} "
+            f"{plain(s.get('depStationCode'))} {plain(s.get('depDateTime'))[:16]} → "
+            f"{plain(s.get('arrStationCode'))} {plain(s.get('arrDateTime'))[:16]}"
+            for s in segments)
+        tags = []
+        if row is lowest:
+            tags.append("本次有报价中最低")
+        if row is fastest:
+            tags.append("本次在途最短")
+        fare = f"{price:g}元" if price is not None else "未报价"
+        city = plain(segments[-1].get("arrCityName"))
+        facts.append(f"{city} {path}，{round((arr-dep).total_seconds()/60)}分钟，参考价{fare} " + " ".join(tags))
+    return {"候选数":len(rows), "直达数":sum(len(r[4]) == 1 for r in rows),
+            "到达城市":[c for c in cities if c][:30], "核对用行程":facts}
 
 
 def transport_reply(tool, text, args, items, now):

@@ -32,3 +32,11 @@ python3.12 -m venv .venv
 6. 校准 `places.json`、`knowledge/`、`source/app/knowledge/`、提示词及相关规则中的示例地点和企业介绍。使用自己的 TLS 证书和监听地址。检查两个 systemd 样例的用户名、隔离路径和解释器后先启动内部服务，再启动网关。只在隔离环境验证 `GET /healthz`、鉴权、会话、模拟工具和断流恢复。健康检查无法代替上游业务验收。
 
 回退时恢复同一版本的分支、私有配置和上游环境。补丁可在原版本上用 `git apply --reverse --check` 核验。旧适配器分别位于 [main](https://github.com/LJ343/travel-voice-adapters/tree/main) 和 [codex/flyai](https://github.com/LJ343/travel-voice-adapters/tree/codex/flyai)。FlyAI 元数据来源和许可见 [清单](source/docs/upstream/manifest.json) 与 [许可](source/docs/upstream/LICENSE)。
+
+## 连续输入和历史核对
+
+- 无标识的自动终端会话按顺序运行。正在回答时最多另等两轮，等待上限 10 秒，包含在单轮 28 秒上限内。成功结束或主动新开后再解析下一轮会话。显式 ID 重入、队列满、等待超时及超过两个独立会话并发仍可返回 HTTP 429。切换旅客时调用方应主动新开或切换 ID。终端未发来的语音无法在网关恢复。
+- 已鉴权且格式通过的请求会记录受理或拒绝状态。被拒绝时不记录原话。SSE 的 first_content 和 stream_finished 分别标记首次正文写入与写流结束，不代表设备播放。复盘需关联同轮工具记录并核对终端。
+- 航班 comparison 提供筛选后候选总数、直达数、到达城市及最多十条核对数据，优先包含本次有报价中最低及耗时最短的行程。保留时刻、价格和跨日信息，缺价不参与比价。仅限省级目的地扩展城市，具体机场仍严格筛选。ai_search 单次等待最多 7 秒。
+- [省市表](province_cities.json) 随 voice_rules.py 一起使用，取自 [Administrative-divisions-of-China 的 pc.json](https://github.com/modood/Administrative-divisions-of-China/blob/master/dist/pc.json)（[WTFPL](https://github.com/modood/Administrative-divisions-of-China/blob/master/LICENSE)）。仅覆盖表中省和自治区列出的城市，省市同名时用完整省名。后续更新行政区划时重新核对。
+- 修改后运行整套离线回归。除目标场景外保留会话边界、并发、取消、流式和非流式、天气、新闻、地图、酒店、出行比较、机器人离线模拟等检查。模型回放应分别报告首段有效正文和完整耗时，注明工具数据来源及长尾。

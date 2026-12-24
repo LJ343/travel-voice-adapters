@@ -61,7 +61,7 @@ class TerminalSession:
             db.execute("INSERT OR REPLACE INTO terminal VALUES (1, ?, ?)", (identifier, time.time()))
 
 
-def session_route(request, terminal):
+def session_route(request):
     if request.headers.get("X-Hermes-New-Session","").lower() in ("1","true"):
         return "terminal-" + uuid4().hex, True
     native = request.headers.get("X-Hermes-Session-Id")
@@ -74,7 +74,8 @@ def session_route(request, terminal):
         if len(legacy) > 256:
             raise ValueError("会话标识无效。")
         return "terminal-" + hashlib.sha256(legacy.encode()).hexdigest(), False
-    return terminal.recent() or "terminal-" + uuid4().hex, True
+    # Resolve an implicit session only after earlier automatic turns finish.
+    return None, True
 
 
 # Only remove attribution for this assistant's own service. A vendor can also
@@ -212,12 +213,15 @@ async def finish_stream(response, request_id, answer, finish, done, usage, trace
         if not sent:
             delta["role"]="assistant"
         await response.write(event({**chunk, "choices":[{"index":0,"delta":delta,"finish_reason":None}]}))
+        if not sent and remaining.strip():
+            trace.write("first_content")
     await response.write(event({**chunk, "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]}))
     if usage:
         await response.write(event({**chunk, "choices": [], "usage": usage}))
     await response.write(event("[DONE]"))
     trace.write("platform_response", content=answer, finish_reason=finish, source_complete=done)
     await response.write_eof()
+    trace.write("stream_finished")
     return finish == "stop"
 
 
@@ -241,6 +245,8 @@ class Sessions:
         self.active.difference_update(keys)
 
 
+AUTO_WAIT_SECONDS = 10
+AUTO_WAITERS = 2
 TURN_TIMEOUT = 28
 TIMEOUT_REPLY = "这次查询用时较长，未能确认结果，请稍后再试。"
 
@@ -248,7 +254,7 @@ TIMEOUT_REPLY = "这次查询用时较长，未能确认结果，请稍后再试
 async def watch_connection(request, task):
     # The HTTP library's read timeout restarts on keepalive. Bound the entire run as well.
     try:
-        async with asyncio.timeout(TURN_TIMEOUT):
+        async with asyncio.timeout_at(request["turn_deadline"]):
             while not task.done():
                 transport = request.transport
                 if transport is None or transport.is_closing():
@@ -278,6 +284,8 @@ async def relay(request, payload, headers, trace, request_id, settings):
         await response.write(event({"id": "chatcmpl-" + request_id, "object": "chat.completion.chunk",
                                     "created": int(time.time()), "model": MODEL,
                                     "choices": [{"index": 0, "delta": delta, "finish_reason": None}]}))
+        if not sent and sentence.strip():
+            trace.write("first_content")
         sent += sentence
 
     async def read():
@@ -332,6 +340,10 @@ def create_app(settings, terminal_digest, backend_key):
     app = web.Application(client_max_size=settings.max_request)
     terminal = TerminalSession(settings.state_dir)
     sessions = Sessions()
+    # asyncio.Lock grants turns in arrival order. Only automatic terminal
+    # requests wait. Explicit IDs retain their existing busy semantics.
+    automatic_lane = asyncio.Lock()
+    waiting = 0
 
     async def client_context(application):
         timeout = httpx.Timeout(110, connect=5)
@@ -359,22 +371,50 @@ def create_app(settings, terminal_digest, backend_key):
         return web.json_response({"object": "list", "data": [{"id": MODEL, "object": "model", "owned_by": "travel"}]})
 
     async def completion(request):
+        nonlocal waiting
         request_id = uuid4().hex
         if not authenticate(request):
             return error("Invalid API key", 401, "invalid_api_key", request_id)
         try:
             incoming, payload = validate(await request.json())
-            outgoing_id, automatic = session_route(request, terminal)
+            outgoing_id, automatic = session_route(request)
         except (ValueError, TypeError):
             return error("请求格式或会话标识无效。", 400, "invalid_request", request_id)
-        keys = sessions.enter(outgoing_id, automatic)
-        if not keys:
+        trace = Trace(settings, request_id)
+        trace.secrets += (request.headers.get("Authorization", "").partition(" ")[2],)
+        keys = None
+        owns_lane = False
+        clock = asyncio.get_running_loop().time
+        started = clock()
+        request["turn_deadline"] = started + TURN_TIMEOUT
+
+        def busy(reason):
+            trace.write("request_rejected", status=429, reason=reason)
             return error("当前有请求正在处理，请稍后再试。", 429, "busy", request_id)
-        trace = None
+
         try:
+            trace.write("request_received", automatic=automatic, stream=payload["stream"])
+            if automatic:
+                if waiting >= AUTO_WAITERS:
+                    return busy("queue_full")
+                waiting += 1
+                try:
+                    async with asyncio.timeout(AUTO_WAIT_SECONDS):
+                        await automatic_lane.acquire()
+                        owns_lane = True
+                except TimeoutError:
+                    return busy("queue_timeout")
+                finally:
+                    waiting -= 1
+                if request.transport is None or request.transport.is_closing():
+                    raise ConnectionResetError("terminal left queue")
+                # The previous turn may have established, rotated or reset the ID.
+                outgoing_id = outgoing_id or terminal.recent() or "terminal-" + uuid4().hex
+                trace.write("admitted", wait_ms=round((clock() - started) * 1000))
+            keys = sessions.enter(outgoing_id, automatic)
+            if not keys:
+                return busy("capacity_or_session")
             auth = {"Authorization": "Bearer " + backend_key}
-            trace = Trace(settings, request_id)
-            trace.secrets += (request.headers.get("Authorization", "").partition(" ")[2],)
             headers = {**auth, "X-Hermes-Session-Id": outgoing_id, "X-Hermes-Cancel-On-Disconnect": "1"}
             if automatic:
                 # Hermes owns the history for the dedicated terminal.
@@ -392,9 +432,11 @@ def create_app(settings, terminal_digest, backend_key):
                 trace.write("terminal_disconnected")
             raise
         finally:
-            sessions.leave(keys)
-            if trace:
-                trace.close()
+            if keys:
+                sessions.leave(keys)
+            if owns_lane:
+                automatic_lane.release()
+            trace.close()
 
     app.router.add_get("/healthz", health)
     for path in ("/v1", "/v1/keepalive", "/v1/voice"):

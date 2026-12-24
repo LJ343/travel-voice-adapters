@@ -234,7 +234,7 @@ def begin_turn(turn_id):
             budgets.popitem(last=False)
 
 
-def ready_for_speech(names, text):
+def ready_for_speech(names, text, destination=""):
     # Only end a lookup early when its evidence covers the requested domains.
     # Open questions, comparison and chained planning retain their tools.
     if not names or "robot_platform_dispatch" in names or re.search(
@@ -250,9 +250,15 @@ def ready_for_speech(names, text):
         "search_hotel": r"酒店|入住|住宿|民宿",
         "search_poi": r"景点|景区|推荐.{0,6}去处",
         "search_train": r"高铁|车次|火车票|动车",
-        "search_flight": r"航班|机票|直飞",
+        "search_flight": r"航班|机票|直飞|飞往|飞到",
     }
     needed = {k for k,v in domains.items() if re.search(v,text)}
+    # A short spoken route can omit the noun. Require evidence for the
+    # requested destination before enabling the ordinary single-domain path.
+    if (destination and names == ["search_flight"] and len(text) <= 16
+            and "飞" + destination in text and not LIVE_FLIGHT.search(text)
+            and not re.search("政策|行李|换乘|退改|酒店|天气|路线|高铁|新闻|景点|接驳|怎样|是否|怎么|还有|或者|以及|和", text)):
+        needed.add("search_flight")
     if not needed or not needed.issubset(names) or not set(names).issubset(domains):
         return False
     if MIXED.search(text) and len(needed) < 2:
@@ -278,7 +284,7 @@ def prepare_voice_request(turn_id, text, payload):
         if b.get("access") and len(names)==1 and not MIXED.search(text) and not re.search(
                 "天气|下雨|航班|高铁|票价|新闻|比较|出行方案|顺路|两家|多个|景点.{0,12}酒店|酒店.{0,12}景点|电话|官网|再去|开放时间", text):
             final = True
-        if b.get("ok") and not b.get("partial") and ready_for_speech(names, text):
+        if b.get("ok") and not b.get("partial") and ready_for_speech(names, text, b.get("destination", "")):
             final = True
         if names and not MIXED.search(text) and not b.get("partial"):
             if b["exact"] and len(names) == 1:
@@ -294,6 +300,12 @@ def prepare_voice_request(turn_id, text, payload):
         instruction = ("\n本次已结束检索。现在只输出最终口播，不再调用工具，不提检索过程或额度。"
                        "根据本轮材料逐项回答，未知部分只说明无法核实，不推测；不要改动城市、日期或班次。"
                        "按用户要求的字段和数量作答。只问实际动态时，无明确同日同班的实绩就说未核实。新闻遵守日期和来源，只有报道日就说报道日。")
+        if "search_flight" in names:
+            instruction += (" 先用一个短句给结论，按用户指定字段和数量优先。泛问省内有哪些航班先概括到达城市，"
+                            "普通单程概览通常只说两三句，按需点出最低价和最快的区别，不逐段照念，不追加推介。"
+                            " 核对所有候选的报价、日期和各段时刻，用24小时制。最低价只限本批有报价的结果，"
+                            "有跨日要说清。区分直达和中转，没有匹配项只说本次没查到。"
+                            "未查询的地点不能声称查过，不推断机场有无或航线停运。")
         payload["messages"] = [{**messages[0], "content":messages[0]["content"] + instruction}, *messages[1:]]
     for field in ("tools", "tool_choice", "parallel_tool_calls", "functions", "function_call"):
         payload.pop(field, None)
@@ -385,6 +397,11 @@ def read_turn(turn_id="", user_message=None, conversation_history=(), **_):
         return {"context":"用户补充的是出发地。先确认当前行程的出发车站或机场。已有城际班次时只查到发车站或起飞机场的市内接驳，"
                            "用 map_query，用户说当前位置且无其他定位时省略 origin，destination 为上轮行程首段的具体出发站点，"
                            "不是目的城市。未确定站点时保留日期和目的地先查班次；多个起点需确认。"}
+    if previous and len(latest) <= 32 and any(FLIGHT.search(q) or TRAIN.search(q) for q in previous[-4:]):
+        return {"context": "只承接最近相关行程，除非明确回顾。省改城市、换城市、改日期或缩小查询范围时，按新范围重新查，不用之前的候选代替。"
+                "价格、时间等追问仅比较用户当前所指的目的地。只继承用户确认的条件，工具候选日期不等于出发要求。"
+                "新地名与原行程不同且交通方式也没有说清时，只请用户补充该地所属省市，不提供猜测选项，不同时试查多种交通。"
+                "复述仅取最近相关查询的同一行程，时间用24小时制。语义残缺只问一句，已暂停就简短回应，不追加推荐。"}
 
 
 def travel_fields(name,text):
@@ -503,6 +520,10 @@ def record_search(tool_name="", turn_id="", result=None, **_):
             if name not in {"skills_list","skill_view","tool_search","tool_describe"}:
                 b["tools"].append(name)
             latest = filters.get(turn_id,"")
+            if name == "search_flight" and data.get("comparison") and isinstance(data.get("query"), dict):
+                destination = data["query"].get("destination")
+                if isinstance(destination, str):
+                    b["destination"] = destination
             if name == "map_query" and data.get("weather"):
                 b["tools"].append("search_weather")
             if name == "search_news" and data.get("query") and not MIXED.search(latest) and not re.search(

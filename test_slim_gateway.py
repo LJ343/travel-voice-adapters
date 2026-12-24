@@ -166,3 +166,71 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rules.limit("找附近的一家酒店"),1)
         self.assertEqual(rules.limit("给我查附近两家酒店的名称"),2)
         self.assertEqual(rules.limit("本月12日的全部酒店"),0)
+
+    async def test_auto_fifo_and_reset(self):
+        first = await self.post("wait", sid=None, stream=True)
+        await asyncio.wait_for(self.pending.wait(), 2)
+        second = asyncio.create_task(self.post("清空本次会话", sid=None))
+        await asyncio.sleep(.08)
+        third = asyncio.create_task(self.post("新问题", sid=None))
+        await asyncio.sleep(.08)
+        self.assertEqual(len(self.seen), 1)
+        self.assertEqual((await self.post("队列已满", sid=None)).status, 429)
+        self.assertEqual((await self.post("独立", sid="other")).status, 200)
+        self.release.set()
+        await first.read()
+        for result in await asyncio.gather(second, third):
+            self.assertEqual(result.status, 200)
+            await result.read()
+        self.assertEqual([b["messages"][-1]["content"] for _, b in self.seen],
+                         ["wait", "独立", "清空本次会话", "新问题"])
+        self.assertEqual(self.seen[0][0], self.seen[2][0])
+        self.assertNotEqual(self.seen[2][0], self.seen[3][0])
+
+    async def test_auto_timeout_and_trace(self):
+        first = await self.post("wait", sid=None, stream=True)
+        await asyncio.wait_for(self.pending.wait(), 2)
+        with patch.object(g, "AUTO_WAIT_SECONDS", .1):
+            rejected = await self.post("不应写入原文", sid=None)
+        self.assertEqual(rejected.status, 429)
+        self.release.set()
+        await first.read()
+        later = await self.post("继续", sid=None, stream=True)
+        await later.read()
+        self.assertEqual(len(self.seen), 2)
+        self.assertEqual(self.seen[0][0], self.seen[1][0])
+        def log(resp):
+            return (Path(self.temp.name)/"conversations"/(resp.headers["X-Request-Id"]+".jsonl")).read_text()
+        self.assertNotIn("不应写入原文", log(rejected))
+        self.assertIn("queue_timeout", log(rejected))
+        stages = [json.loads(line)["stage"] for line in log(later).splitlines()]
+        self.assertEqual(stages.count("first_content"), 1)
+        self.assertLess(stages.index("first_content"), stages.index("stream_finished"))
+
+    async def test_auto_queued_disconnect(self):
+        first = await self.post("wait", sid=None, stream=True)
+        await asyncio.wait_for(self.pending.wait(), 2)
+        pending = asyncio.create_task(self.post("已断开", sid=None))
+        await asyncio.sleep(.1)
+        pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
+        await asyncio.sleep(.1)
+        self.release.set()
+        await first.read()
+        self.assertEqual((await self.post("继续", sid=None)).status, 200)
+        self.assertEqual(len(self.seen), 2)
+
+    async def test_new_session_in_queue(self):
+        first = await self.post("wait", sid=None, stream=True)
+        await asyncio.wait_for(self.pending.wait(), 2)
+        request = self.client.post("/v1/chat/completions", headers={
+            "Authorization":"Bearer test", "X-Hermes-New-Session":"1"},
+            json={"messages":[{"role":"user","content":"问候"}]})
+        reset = asyncio.ensure_future(request)
+        await asyncio.sleep(.1)
+        self.release.set()
+        await first.read()
+        self.assertEqual((await reset).status, 200)
+        self.assertEqual((await self.post("接上", sid=None)).status, 200)
+        self.assertNotEqual(self.seen[0][0], self.seen[1][0])
+        self.assertEqual(self.seen[1][0], self.seen[2][0])

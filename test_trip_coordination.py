@@ -137,3 +137,73 @@ class Coordination(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("tools",req)
         finally:
             policy.grounded_reply(turn_id="repair")
+
+class CandidateEvidence(unittest.IsolatedAsyncioTestCase):
+    def test_provinces_are_not_airport_aliases(self):
+        for region, city in [("湖北", "宜昌"), ("福建省", "厦门市"), ("广西", "桂林"),
+                             ("黑龙江", "大庆"), ("吉林省", "长春")]:
+            seg = dict(arrCityName=city, depCityName=city)
+            self.assertTrue(rules.matches_place(region, seg, "arr", True))
+            self.assertFalse(rules.matches_place(region, seg, "dep", True))
+            self.assertFalse(rules.matches_place(region, dict(arrCityName="杭州"), "arr", True))
+        self.assertFalse(rules.matches_place("吉林", dict(arrCityName="长春"), "arr", True))
+        self.assertFalse(rules.matches_place("浙江", {}, "arr", True))
+
+    async def search(self, text, items, **args):
+        from test_voice_rules import NOW
+        from types import SimpleNamespace
+        raw = {"status":0, "data":{"itemList":items}}
+        args.update(origin="上海虹桥机场", destination="陕西", voice_request=text)
+        with patch.object(travel, "search_transport", AsyncMock(return_value=raw)), \
+             patch.object(travel, "replace", return_value=None):
+            return await travel.query_travel(SimpleNamespace(tool_timeout=12), "search_flight", args, NOW)
+
+    async def test_full_pool_before_speech(self):
+        from test_voice_rules import item
+        items = [item("XY"+str(1000+i), price=600-i) for i in range(11)]
+        items += [item("ZZ1001", price=90, depStationCode="PVG"),
+                  item("ZZ1002", price=80, arrCityName="南京")]
+        r = await self.search("飞陕西有什么航班", items)
+        self.assertEqual(r["returned"], 11)
+        c = r["comparison"]
+        self.assertEqual(c["直达数"], 11)
+        self.assertEqual(len(c["核对用行程"]), 10)
+        self.assertIn("590元 本次有报价中最低", str(c))
+        self.assertIn("XY1010", str(c))
+        self.assertNotIn("ZZ", str(c))
+        self.assertIn("600元", str(c))
+        self.assertIn("07:10", str(c))
+
+    async def test_range_and_narrow_readout(self):
+        from test_voice_rules import item
+        rows = [item(), item("ZZ1001", depStationCode="PVG"),
+                item("ZZ1002", depDateTime="2026-12-25 06:00", arrDateTime="2026-12-25 08:00")]
+        r = await self.search("飞陕西", rows, dep_date_start="2026-12-22", dep_date_end="2026-12-23")
+        self.assertIn("MU1001", str(r))
+        self.assertNotIn("ZZ", str(r))
+        r = await self.search("飞陕西只报航班号和起飞时间", rows[:1])
+        self.assertNotIn("comparison", r)
+        self.assertEqual(r["fields"], ["service_number", "departure_time"])
+
+    def test_clear_context_is_not_business_answer(self):
+        try:
+            msg = policy.read_turn(turn_id="clarify", user_message="那改成别的地方呢",
+                                   conversation_history=[{"role":"user","content":"帮我看看飞机航班"}])
+            self.assertIn("重新查", msg["context"])
+            self.assertIsNone(policy.grounded_reply(turn_id="clarify"))
+        finally:
+            policy.grounded_reply(turn_id="clarify")
+
+    def test_prioritize_mixed_tools(self):
+        self.assertFalse(policy.ready_for_speech(["search_flight"],"飞往苏州再查天气"))
+        self.assertFalse(policy.ready_for_speech(["search_flight"],"飞到广州顺便推荐酒店"))
+        self.assertTrue(policy.ready_for_speech(["search_flight"],"飞往广州"))
+
+    def test_verified_short_flight_follow_up(self):
+        for text, destination, expected in [
+            ("那飞珠海呢", "珠海", True), ("那飞珠海呢", "广州", False),
+            ("飞珠海怎么换乘", "珠海", False), ("飞珠海顺便查天气", "珠海", False),
+            ("飞珠海延误了吗", "珠海", False),
+        ]:
+            with self.subTest(text=text, destination=destination):
+                self.assertEqual(policy.ready_for_speech(["search_flight"], text, destination), expected)

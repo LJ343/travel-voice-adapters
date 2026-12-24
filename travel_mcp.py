@@ -110,10 +110,10 @@ def exported_tools():
     for name, function in REGISTRY.items():
         description = function["description"]
         if name in ("ai_search","keyword_search"):
-            description += " 不适用于本地路线、地图距离或公交导航。"
+            description += " 仅查旅行商品或复杂行程。不查普通换乘常识、订单权益、本地路线或公交导航。"
         schema = dict(function["parameters"])
         if name in TRANSPORT:
-            description += " 缺省起点为嘉兴；航班用嘉兴南湖机场。保留本次行程前文中的目的地和日期。"
+            description += " 缺省起点为嘉兴；航班用嘉兴南湖机场。仅继承用户确认的行程条件，目的地范围变化需重查，不要自行指定日期或改地名。"
             schema["required"] = [key for key in schema["required"] if key != "origin"]
             schema["properties"] = {
                 **schema["properties"],
@@ -252,16 +252,18 @@ async def query_travel(settings, name, arguments, now, *, client=None):
             arguments.setdefault("dep_date", now.date().isoformat())
             arguments.setdefault("dep_hour_start", now.hour)
             arguments.setdefault("sort_type", 4)
+    eligible = []
     if name in TRANSPORT:
         try:
             async with asyncio.timeout(15):
                 raw=await search_transport(FlyAI(replace(settings,tool_timeout=min(10,settings.tool_timeout))), name, arguments, now, high_speed)
         except (ToolFailure, TimeoutError):
             return {"query":arguments, "returned":0, "answer":"本次票务查询没有取得有效结果，无法确定有无班次或实际运行状态。"}
-        if (not any(k.startswith("back_date") for k in arguments) and not arguments.get("dep_date_start")
+        if (not any(k.startswith("back_date") for k in arguments) and (flight or not arguments.get("dep_date_start"))
                 and source_items(raw) and not any(len(records(x.get("journeys")))>1 for x in source_items(raw))):
             original=source_items(raw)
-            matches=[r[3] for r in rules.rows_for(name,original,arguments,request_text,now)]
+            eligible=list(rules.rows_for(name,original,arguments,request_text,now))
+            matches=[r[3] for r in eligible]
             if len(matches)!=len(original):
                 record("filtered_transport",tool=name,items=matches)
                 if not matches:
@@ -272,7 +274,8 @@ async def query_travel(settings, name, arguments, now, *, client=None):
             if not source_items(raw):
                 return {"query":arguments,"returned":0,"answer":"本次结果没有符合条件的 G 字头车次，可指定始发和到达车站再查。"}
     else:
-        raw = await FlyAI(replace(settings, tool_timeout=min(settings.tool_timeout, 15))).call(name, arguments)
+        limit = 7 if name == "ai_search" else 15
+        raw = await FlyAI(replace(settings, tool_timeout=min(settings.tool_timeout, limit))).call(name, arguments)
     if name=="search_flight" and not source_items(raw) and raw.get("status") in (1,"1"):
         return {"query":arguments,"returned":0,"answer":"本次查询范围内没有匹配的机票，不能据此判断停飞或取消。"}
     if (name in rules.HOTELS or name=="search_poi") and (selection or access):
@@ -290,6 +293,8 @@ async def query_travel(settings, name, arguments, now, *, client=None):
             if (rules.TIME_ONLY.search(request_text) and
                     re.fullmatch(r"(?:[A-Z0-9]{2,8}，\d{2}:\d{2}(?:起飞|发车)。\s*)+",projection)):
                 response["fields"] = ["service_number", "departure_time"]
+            elif name == "search_flight" and eligible and not re.search("只报|只说|只要|仅报|仅需",request_text):
+                response["comparison"] = rules.flight_evidence(eligible)
             return response
     outcome = {"tool": name, "arguments": arguments, "ok": True, "result": raw}
     rendered, bindings = render_results([outcome], assumption=assumption, not_before=now if depart_now else None)
