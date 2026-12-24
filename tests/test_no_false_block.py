@@ -115,7 +115,7 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("档案信息", text)
             self.assertIn("当天公告未确认", text)
 
-    async def test_food_question_keeps_keyword_ability_and_full_semantic_intent(self):
+    async def test_restaurant_followup_keeps_full_semantic_intent_without_product_search(self):
         question = "换成烧烤，别给我酒店。"
         class Planner:
             async def turn(self, *args):
@@ -129,9 +129,9 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             search = Search()
             events = [e async for e in Agent(settings(tmp), Planner(), search).run([{"role": "user", "content": "杭州西湖边找吃饭地方"}, {"role": "user", "content": question}], True, 4096)]
-            self.assertEqual([n for n,a in search.calls], ["ai_search", "keyword_search"])
+            self.assertEqual([n for n,a in search.calls], ["ai_search"])
             self.assertIn(question, search.calls[0][1]["query"])
-            self.assertEqual(search.calls[1][1]["query"], "杭州西湖 烧烤")
+            self.assertIn("杭州西湖边找吃饭地方", search.calls[0][1]["query"])
             self.assertIn("没有核实到匹配的烧烤店", next(v for k,v in events if k == "result")["text"])
 
     async def test_all_eight_commands_remain_callable_despite_local_classification(self):

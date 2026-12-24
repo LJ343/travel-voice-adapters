@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import hashlib
 import hmac
 import json
 import logging
@@ -14,6 +15,8 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from .agent import Agent, AgentFailure, Model
 from .config import Settings
+from .grounding import request_context
+from .results import without_web_links
 from .sessions import SessionConflict, SessionStore
 from .tools import FlyAI
 from .tracing import Trace, current_trace
@@ -115,6 +118,7 @@ def create_app(settings=None, model_factory=None, tool_factory=None):
 
     @app.get("/v1/models")
     @app.get("/v1/keepalive/models")
+    @app.get("/v1/voice/models")
     async def models(request: Request):
         if not authorize(request):
             return failure(401, "Invalid or missing API key", "invalid_api_key")
@@ -122,8 +126,10 @@ def create_app(settings=None, model_factory=None, tool_factory=None):
 
     @app.post("/v1/chat/completions")
     @app.post("/v1/keepalive/chat/completions")
+    @app.post("/v1/voice/chat/completions")
     async def completions(request: Request):
         rid, started = uuid.uuid4().hex, time.monotonic()
+        voice = request.url.path == "/v1/voice/chat/completions"
         credential = authorize(request)
         if not credential:
             return failure(401, "Invalid or missing API key", "invalid_api_key", rid)
@@ -145,16 +151,19 @@ def create_app(settings=None, model_factory=None, tool_factory=None):
         if session_id and (len(session_id) > 256 or not session_id.strip()):
             return failure(400, "session_id无效", "invalid_session", rid)
         store, key = app.state.sessions, None
+        terminal = not session_id and bool(s.terminal_proxy_key_sha256) and hmac.compare_digest(
+            hashlib.sha256(credential.encode()).hexdigest(), s.terminal_proxy_key_sha256,
+        )
         try:
             app.state.slots.get_nowait()
         except asyncio.QueueEmpty:
             return failure(429, "新服务并发已满，请稍后重试", "busy", rid)
         try:
-            if session_id:
-                key = store.identity(credential, session_id)
+            if session_id or terminal:
+                key = store.identity(credential, session_id or "\0terminal")
                 store.claim(key)
                 try:
-                    public, history = store.history(key, incoming)
+                    public, history = store.history(key, incoming, terminal=terminal)
                 except Exception:
                     store.release(key)
                     raise
@@ -186,21 +195,29 @@ def create_app(settings=None, model_factory=None, tool_factory=None):
                 if s.record_conversations:
                     trace = Trace(s, rid)
                     token = current_trace.set(trace)
-                    trace.write("platform_request", body=body, session_hash=key)
+                    trace.write("platform_request", body=body, session_hash=key, terminal_session=terminal,
+                                output_mode="voice" if voice else "display")
                     trace.write("agent_history", messages=history)
                 async def run():
                     nonlocal result
                     async for kind, value in agent.run(history, body.get("stream", False), max_tokens, generation):
                         if kind == "result":
                             result = value
-                        else:
-                            await queue.put((kind, value))
                 await asyncio.wait_for(run(), s.request_timeout)
+                original_text = result["text"]
+                result["text"] = without_web_links(original_text)
+                if result["text"] != original_text and result["history"][-1].get("role") == "assistant":
+                    result["history"][-1] = {**result["history"][-1], "content": result["text"]}
                 if key:
-                    store.save(key, public + [{"role": "assistant", "content": result["text"]}], result["history"])
+                    if terminal and request_context(incoming[-1:])[0] == "farewell":
+                        store.clear(key)
+                    else:
+                        store.save(key, public + [{"role": "assistant", "content": result["text"]}], result["history"], terminal=terminal)
                 if trace:
                     trace.write("platform_response", content=result["text"], usage=result["usage"], tool_calls=result["tool_calls"], source_complete=True,
                                 finish_reason=result["finish_reason"], answer_complete=result["finish_reason"] == "stop")
+                if result["text"]:
+                    await queue.put(("text", result["text"]))
                 await queue.put(("result", result))
                 status = "complete" if result["finish_reason"] == "stop" else result["finish_reason"]
             except AgentFailure as exc:

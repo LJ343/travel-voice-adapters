@@ -2,6 +2,12 @@
   "verified_on": "2026-11-11",
   "airport": "嘉兴南湖机场",
   "iata": "JNH",
+  "deployment_site": {
+    "name": "中国航信云数据中心",
+    "location": "浙江省嘉兴市南湖区",
+    "address": "示例路1001号",
+    "source": "示例点位，地址为虚构，部署前替换。"
+  },
   "stable_facts": [
     {"fact": "位于浙江省嘉兴市，2025年12月26日正式通航，已开展民航客运；不能说目前仅通航/私人飞行，或仍计划2025年底开客运。", "sources": ["opening", "operator-recruitment"]},
     {"fact": "为4E级军民合用运输机场，跑道长3400米，航站楼约2.59万平方米；货运枢纽定位与民航客运并不矛盾。", "sources": ["operator"]}
@@ -16,7 +22,7 @@
     {"as_of": "2025-12-22", "fact": "机场交通指南说明送机可到航站楼二楼出发层，接机在一楼到达层，出租车和网约车有相应上客区；实际按现场指引。没有实时地图接口，不能声称查到当前路况、打车报价、具体行驶路线或耗时。", "sources": ["airport-transport-guide"]}
   ],
   "nearby_reference": [
-    {"verified_on": "2026-11-11", "fact": "高德地图登记的‘中国航信嘉兴数据中心’地址为嘉兴市南湖区亚太路1177号。用户提‘嘉兴中国航信1177号’时可提出此匹配并确认，不能捏造为凌公塘路3533号，也不能自动换成北京机构。只有简称时不能保证是同一个办公地点。", "sources": ["travelsky-map"]}
+    {"verified_on": "2026-11-11", "fact": "示例目录中的‘中国航信嘉兴数据中心’地址为嘉兴市南湖区示例路1001号。用户提‘嘉兴中国航信1001号’时可提出此匹配并确认，不能捏造为凌公塘路3533号，也不能自动换成北京机构。只有简称时不能保证是同一个办公地点。", "sources": ["travelsky-map"]}
   ],
   "freshness": "不写入历史报价、余票、固定车费、导航耗时或保证运行的航班/公交时刻。日期超过资料发布日期时，动态安排需重新核验。航班与车票查询仍须调用对应实时工具；路线和实时打车能力尚无地图接口。",
   "sources": {
@@ -27,6 +33,6 @@
     "winter-announcement": {"title": "平湖发布：南湖机场冬春航季航班计划出炉", "date": "2026-10-12", "url": "https://tidenews.com.cn/tmh_news.html?id=6acd7386af512b000147341e"},
     "transport-update": {"title": "嘉兴交通护航旅客出行最后一公里", "date": "2026-03-27", "url": "https://www.jxxznews.com.cn/cjsh/202603/t20260327_7164906.shtml"},
     "airport-transport-guide": {"title": "嘉兴南湖机场交通指南（看秀洲，来源为机场）", "date": "2025-12-22", "url": "https://www.jxxznews.com.cn/cjsh/202512/t20251222_6546219.shtml"},
-    "travelsky-map": {"title": "高德地图：中国航信嘉兴数据中心", "url": "https://www.amap.com/place/B0FFGH7L7W"}
+    "travelsky-map": {"title": "高德地图：中国航信嘉兴数据中心", "url": "https://example.org/demo"}
   }
 }

@@ -89,7 +89,7 @@ class ContractTests(unittest.TestCase):
         h = history("嘉兴南湖机场到中国航信怎么走", "只说公交怎么换乘，别推荐酒店")
         self.assertEqual(request_context(h)[0], "jiaxing_ground")
         self.assertIsNone(ground_reply_issue("目前不确定是否无需换乘，请以实时地图为准。"))
-        self.assertEqual(ground_reply_issue("公交并非直接到达1177号"), "unverified_no_direct_transit")
+        self.assertEqual(ground_reply_issue("公交并非直接到达1001号"), "unverified_no_direct_transit")
 
     def test_plain_jiaxing_flight_also_receives_airport_facts(self):
         self.assertIn("JNH", request_context(history("明天嘉兴到北京的航班"))[1])

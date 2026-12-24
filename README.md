@@ -1,8 +1,10 @@
-# FlyAI 旅行助手 · OpenAI Chat Completions 接口
+# Travel Voice Adapters · FlyAI 独立中转归档
 
 将 [FlyAI 官方 Skill](https://github.com/alibaba-flyai/flyai-skill) 的八类旅行查询封装成可多轮聊天的 OpenAI 兼容接口。服务内部通过兼容 OpenAI 工具调用的大模型理解需求、选择命令和组织追问，调用官方 CLI 获取结果；**无需安装 OpenClaw**。
 
-本分支为 **`codex/flyai` / 独立8002服务**。[main 分支](https://github.com/LJ343/umetrip-openai-adapter/tree/main)维护航旅纵横 qianrang / 8000适配器，由航旅纵横上游处理业务。两个分支使用不同配置、依赖和 systemd 单元；请分别部署。
+这是独立的 8002 中转归档，保留旧客户端协议和复现方式。新部署参考 [Hermes 语音接入](https://github.com/LJ343/travel-voice-adapters/tree/codex/hermes-8003)，[默认分支](https://github.com/LJ343/travel-voice-adapters) 维护航旅纵横。三套实现分别部署。下方端口仅为本地示例。
+
+2026-12-24 已对照下线前的应用代码。示例路、门牌、地图标识和测试位置为占位数据，不能用于真实导航。上线前应同步替换知识库、提示词、地点匹配规则和测试数据。运行密钥、日志及对话数据库不随版本分发。
 
 ## 查询能力
 
@@ -19,23 +21,17 @@
 
 ## 当前结果策略
 
-本分支包含2026-11-18的8002维护版本：
-
-- 不再用本地推测的起终点、日期、预算等覆盖模型已填写的业务参数。保留官方参数格式校验及明确的 CLI 兼容映射。
-- 按上游顺序展示全部返回条目，不默认限制三条，不按本地推测的条件再删除结果。
-- `ai-search` 的自然语言结果继续展示；不再用本地日期扫描整段屏蔽。
-- 面向用户的供应商品牌文字使用中性措辞；原始图片与预订 URL 保持可用的 Markdown 链接，不改写 URL。
-- 价格、日期和链接来自同次工具结果，不让最终模型重新生成一套报价或预订地址。
-- 服务默认身份为“德创数字的航班助手小德”，见 [app/agent.py](app/agent.py) 和 [app/grounding.py](app/grounding.py)。
-
-完整展示也会保留上游自身的旧信息、地域不匹配或前后矛盾。`ai-search` 不等同于实时航班/高铁库存接口；需要现价与余票时，应结合对应专属工具的本次结果。资料和测试样本中带日期的报价、时刻及“明天”只属于当时上下文，不代表当前结果。
+- 专属终端可按访问密钥指纹恢复会话，支持地点和日期追问。公共客户端应显式传会话 ID。
+- 天气和时效性问题可使用模型供应商的联网能力。实际可用性取决于提供方的搜索支持。航班销售数据不能证明已实际起飞。
+- 行程查询支持路线分段、指定班次和结果详情。根据当前问法及工具证据组织回答。报价和库存仅代表查询时刻。
+- 部署知识按地点维护，历史资料须检查有效期。默认角色和地点规则见 [app/grounding.py](app/grounding.py)。
 
 ## 安装和配置
 
 需要 Python 3.10及以上、Node.js 18及以上，以及支持 OpenAI `tool_calls` 的大模型接口。准备三类独立凭据：大模型 API Key、FlyAI 正式 API Key、调用本中转服务的访问 Key。前两者分别向对应服务申请，第三者由配置脚本生成。
 
 ```bash
-git clone --branch codex/flyai https://github.com/LJ343/umetrip-openai-adapter.git flyai-openai
+git clone --branch codex/flyai https://github.com/LJ343/travel-voice-adapters.git flyai-openai
 cd flyai-openai
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements.lock.txt
@@ -101,7 +97,7 @@ for question in ["帮我查明天西安到北京下午的航班", "改成后天�
 
 同一对话复用 `session_id` 请求头（兼容 `x-session-id`），服务按访问 Key 与会话 ID 隔离历史并保存到私有 SQLite。可只发送最新一条用户消息，也可提交一致的完整历史；冲突历史返回409。不同用户、新对话使用不同 ID；同会话不要并发提交。
 
-没有会话头时，客户端须每次提交完整 `messages` 历史。服务不按 IP、访问 Key 或相似问题猜测会话。历史报价只能用于上下文，不能代替新一轮库存查询。
+默认没有会话头时，客户端须每次提交完整 `messages` 历史。仅在一把调用密钥对应单台专用终端时，才可将该密钥的 SHA-256 十六进制摘要填入 `TERMINAL_PROXY_KEY_SHA256`，空闲阈值 `TERMINAL_SESSION_IDLE_SECONDS` 默认 300 秒。历史报价只能用于上下文，不能代替新一轮库存查询。
 
 可选入口 `/v1/keepalive/chat/completions` 为非流式慢请求发送 JSON 允许的空白保活，最后仍只返回一个 JSON 文档；SDK 使用该入口时 `base_url` 为 `/v1/keepalive`。保活只能缓解读取空闲超时，不能突破平台的整次请求时限。响应头提前提交后发生的错误也无法再更改 HTTP 状态，需要读取最终响应内容。
 
@@ -114,7 +110,7 @@ NODE_BIN="$(command -v node)" .venv/bin/python -m unittest discover -s tests -v
 
 测试使用模拟模型、模拟工具和脱敏历史结构样本，不调用真实旅行查询；CLI 检查仅执行八个命令的 `--help`。覆盖 SDK 严格解析、SSE、错误、会话隔离、工具参数及结果完整展示。请先执行安装脚本准备固定版本 CLI。样本中的跳转地址为 `example.com`，不能作为真实预订入口。
 
-部署模板见 [deploy/flyai-openai.service](deploy/flyai-openai.service)，操作与独立回退见 [deploy/OPERATIONS.md](deploy/OPERATIONS.md)。默认两并发、单进程；保留鉴权、格式校验、请求容量、工具超时与资源限制。业务结果不做本地二次筛除，不表示移除这些运行保护。
+部署模板见 [deploy/flyai-openai.service](deploy/flyai-openai.service)，操作与独立回退见 [deploy/OPERATIONS.md](deploy/OPERATIONS.md)。默认两并发、单进程；保留鉴权、格式校验、请求容量、工具超时与资源限制。
 
 `.env`、运行目录、会话库、完整问答、原始 SSE 和私有证据均不进入仓库。`RECORD_CONVERSATIONS` 默认关闭；开启后需保护私有 `state/conversations`，日志并不证明业务事实正确。排障时应对照同一请求的输入、实际工具参数、原始结果和客户端完整回复，不能只比较两次独立生成的答案。
 

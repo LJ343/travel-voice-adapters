@@ -1,9 +1,9 @@
 import asyncio
+import hashlib
 import json
 import os
 import re
 import subprocess
-import shutil
 import sys
 import tempfile
 import unittest
@@ -18,11 +18,12 @@ from app.agent import Agent, AgentFailure, Model
 from app.config import ROOT, Settings
 from app.grounding import request_context
 from app.main import create_app
+from app.results import without_web_links
 from app.sessions import SessionConflict, SessionStore
 from app.tools import FlyAI, REGISTRY, TOOLS, ToolFailure, validate
 from app.tracing import Trace
 
-NODE = os.getenv("NODE_BIN") or shutil.which("node") or "/usr/bin/node"
+NODE = os.getenv("NODE_BIN", "node")
 TOMORROW = (date.today() + timedelta(days=2)).isoformat()
 
 
@@ -119,6 +120,50 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(history[-1]["content"], "更便宜一点")
         self.assertTrue(any(m.get("content") == first["content"] for m in history))
 
+    def test_terminal_session_keeps_recent_route_and_resets_after_five_minutes(self):
+        self.s.terminal_proxy_key_sha256 = hashlib.sha256(b"proxy-a").hexdigest()
+        question = {"role": "user", "content": "我现在要去上海"}
+        followup = {"role": "user", "content": "哪个更快你就推荐哪个"}
+        with patch("app.sessions.time") as session_clock:
+            session_clock.time.return_value = 1000
+            first = self.request([question]).json()["choices"][0]["message"]
+            session_clock.time.return_value = 1299
+            self.assertEqual(self.request([followup]).status_code, 200)
+            self.assertEqual([name for name, _ in FakeTools.calls], ["search_flight", "search_train"])
+            self.assertTrue(all(args["destination"] == "上海" for _, args in FakeTools.calls))
+            self.assertTrue(all("dep_hour_start" in args for _, args in FakeTools.calls))
+            FakeTools.calls.clear()
+
+            session_clock.time.return_value = 1599
+            fresh = self.request([question, first, followup]).json()["choices"][0]["message"]["content"]
+            self.assertIn("告诉我目的地", fresh)
+            self.assertEqual(FakeTools.calls, [])
+            self.assertEqual(self.request([{"role": "user", "content": "西安"}]).status_code, 200)
+            self.assertEqual([name for name, _ in FakeTools.calls], ["search_flight", "search_train"])
+            self.assertTrue(all(args["destination"] == "西安" for _, args in FakeTools.calls))
+
+    def test_terminal_session_farewell_and_client_isolation_preserve_other_queries(self):
+        self.s.terminal_proxy_key_sha256 = hashlib.sha256(b"proxy-a").hexdigest()
+        question = {"role": "user", "content": "我现在要去上海"}
+        followup = {"role": "user", "content": "哪个更快"}
+        self.assertEqual(self.request([question]).status_code, 200)
+        for extra in ({"key": "proxy-b"}, {"session": "other-conversation"}):
+            isolated = self.request([followup], **extra).json()["choices"][0]["message"]["content"]
+            self.assertIn("告诉我目的地", isolated)
+        self.assertEqual(FakeTools.calls, [])
+
+        dining = [{"role": "user", "content": "推荐西安钟楼附近的泡馍店，带地址"}]
+        self.assertEqual(self.request(dining).status_code, 200)
+        [(tool, args)] = FakeTools.calls
+        self.assertEqual(tool, "ai_search")
+        self.assertIn("西安钟楼", args["query"])
+        self.assertNotIn("上海", args["query"])
+        FakeTools.calls.clear()
+        self.assertEqual(self.request([{"role": "user", "content": "退下"}]).status_code, 200)
+        fresh = self.request([followup]).json()["choices"][0]["message"]["content"]
+        self.assertIn("告诉我目的地", fresh)
+        self.assertEqual(FakeTools.calls, [])
+
     def test_same_session_different_key_isolated(self):
         self.request(session="shared")
         self.request([{"role": "user", "content": "新用户"}], session="shared", key="proxy-b")
@@ -198,6 +243,29 @@ class ModelTests(unittest.IsolatedAsyncioTestCase):
         wire = ": heartbeat\n\n" + self.event({"content": "你好"}, "stop")
         wire += 'data: {"choices":[],"usage":{"total_tokens":12}}\n\ndata: [DONE]\n\n'
         self.assertIn(("usage", {"total_tokens": 12}), await self.run_model(wire))
+
+    async def test_weather_web_search_options_do_not_change_travel_model_requests(self):
+        sent = []
+        usage = {"total_tokens": 24, "x_tools": {"search": {"count": 1}}}
+
+        def respond(request):
+            sent.append(json.loads(request.content))
+            return httpx.Response(200, json={
+                "choices": [{"message": {"content": "测试预报"}, "finish_reason": "stop"}], "usage": usage,
+            })
+
+        messages = [{"role": "user", "content": "嘉兴天气"}]
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            model = Model(self.s, client)
+            self.assertEqual(await model.weather(messages, 256), ("测试预报", usage, "stop"))
+            _ = [event async for event in model.turn(messages, False, 256)]
+        weather, travel = sent
+        self.assertTrue(weather["enable_search"] and weather["include_tool_usage"])
+        self.assertEqual(weather["search_options"], {"search_strategy": "turbo", "forced_search": True})
+        self.assertNotIn("tools", weather)
+        self.assertNotIn("tool_choice", weather)
+        self.assertNotIn("enable_search", travel)
+        self.assertEqual(len(travel["tools"]), 8)
 
     async def test_text_length_and_content_filter_preserved(self):
         for finish in ["length", "content_filter"]:
@@ -377,6 +445,50 @@ class DisconnectTests(unittest.IsolatedAsyncioTestCase):
 
 
 class SDKTests(unittest.TestCase):
+    def test_each_endpoint_preserves_text_and_omits_web_addresses_in_json_and_sse(self):
+        from openai import OpenAI
+        with tempfile.TemporaryDirectory() as tmp:
+            with TestClient(create_app(settings(tmp), FakeModel, FakeTools)) as http:
+                args = {"model": "flyai-travel", "messages": [{"role": "user", "content": "查杭州酒店"}]}
+                for prefix in ("/v1", "/v1/keepalive", "/v1/voice"):
+                    with self.subTest(prefix=prefix):
+                        sdk = OpenAI(api_key="proxy-a", base_url="http://testserver" + prefix, http_client=http, _strict_response_validation=True)
+                        self.assertEqual(sdk.models.list().data[0].id, "flyai-travel")
+                        headers = {"session_id": "link-removal-" + prefix}
+                        first = sdk.chat.completions.create(**args, extra_headers=headers)
+                        text = first.choices[0].message.content
+                        self.assertIn("测试酒店", text)
+                        self.assertIn("618", text)
+                        self.assertIn("测试提示", text)
+                        self.assertNotIn("example.com", text)
+                        self.assertNotIn("点击预订", text)
+                        follow = args["messages"] + [{"role": "assistant", "content": text}, {"role": "user", "content": "更便宜一点"}]
+                        chunks = list(sdk.chat.completions.create(
+                            model=args["model"], messages=follow, stream=True, stream_options={"include_usage": True},
+                            extra_headers=headers,
+                        ))
+                        self.assertEqual(chunks[-2].choices[0].finish_reason, "stop")
+                        self.assertEqual(chunks[-1].usage.total_tokens, 30)
+                        stream_text = "".join(chunk.choices[0].delta.content or "" for chunk in chunks if chunk.choices)
+                        self.assertEqual(stream_text, text)
+
+    def test_link_filter_keeps_anchor_text_markdown_paragraphs_and_booking_conditions(self):
+        text = (
+            "去[机场官网](<https://airport.example/guide(a)> \"指南\")查接驳。\n\n"
+            "![](https://images.example/airport.png)\n"
+            "[点击预定](https://example.com/booking)\n"
+            "网址：<https://airport.example/index>\n"
+            "乘坐98路。**需提前预订**。\n\n"
+            "请点击下方链接进行预订 <https://example.com/booking>。"
+        )
+        self.assertEqual(without_web_links(text), "去机场官网查接驳。\n\n乘坐98路。**需提前预订**。")
+        self.assertEqual(without_web_links("你好！\n\n今天星期一。"), "你好！\n\n今天星期一。")
+        self.assertEqual(without_web_links('<a href="https://example.com">餐厅</a>'), "餐厅")
+        self.assertEqual(without_web_links("www.example.com/guide\nexample.com?a=1"), "这条回复只包含链接。")
+        self.assertEqual(without_web_links("邮箱是 test@example.com"), "邮箱是 test@example.com")
+        malformed = "[链接](https://example.com/" + "x" * 10000
+        self.assertNotIn("example.com", without_web_links(malformed))
+
     def test_one_token_probe_json_sse_and_keepalive(self):
         from openai import OpenAI
         with tempfile.TemporaryDirectory() as tmp:
@@ -514,16 +626,16 @@ class GroundingTests(unittest.IsolatedAsyncioTestCase):
         class GroundSearch(FakeTools):
             async def call(self, name, arguments):
                 self.calls.append((name, arguments))
-                return {"status": 0, "data": "亚太路1177号；98路为已公布接驳，具体路线尚未核实。"}
+                return {"status": 0, "data": "示例路1001号；98路为已公布接驳，具体路线尚未核实。"}
         with tempfile.TemporaryDirectory() as tmp:
             s = settings(tmp)
-            result = [e async for e in Agent(s, Guessing(s, None), GroundSearch(s)).run([{"role": "user", "content": "嘉兴南湖机场到中国航信1177号怎么走"}], True, 512)]
+            result = [e async for e in Agent(s, Guessing(s, None), GroundSearch(s)).run([{"role": "user", "content": "嘉兴南湖机场到中国航信1001号怎么走"}], True, 512)]
             answer = next(v for k, v in result if k == "result")
             client = "".join(v for k, v in result if k == "text")
             self.assertEqual(client, answer["text"])
             self.assertNotIn("20分钟", client)
             self.assertNotIn("没有直达", client)
-            self.assertIn("亚太路1177号", client)
+            self.assertIn("示例路1001号", client)
             self.assertIn("98路", client)
             self.assertEqual(answer["history"][-1]["content"], client)
 

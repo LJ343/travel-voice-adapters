@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from dataclasses import dataclass
@@ -40,6 +41,8 @@ class Settings:
     max_tokens: int = 4096
     extra_body: dict = None
     record_conversations: bool = False
+    terminal_proxy_key_sha256: str = ""
+    terminal_session_idle: int = 300
 
     @classmethod
     def load(cls):
@@ -49,11 +52,15 @@ class Settings:
         forbidden = {"model", "messages", "tools", "tool_choice", "stream", "stream_options", "n"}
         if not isinstance(extra, dict) or forbidden.intersection(extra):
             raise ValueError("LLM_EXTRA_BODY_JSON contains reserved fields")
+        proxy_keys = tuple(k.strip() for k in os.getenv("PROXY_API_KEYS", "").split(",") if k.strip())
+        terminal_key = os.getenv("TERMINAL_PROXY_KEY_SHA256", "").strip().lower()
+        if terminal_key and terminal_key not in {hashlib.sha256(key.encode()).hexdigest() for key in proxy_keys}:
+            raise ValueError("TERMINAL_PROXY_KEY_SHA256 must identify a configured proxy key")
         return cls(
             llm_base=os.getenv("LLM_BASE_URL", "").rstrip("/"),
             llm_model=os.getenv("LLM_MODEL", ""), llm_key=os.getenv("LLM_API_KEY", ""),
             flyai_key=os.getenv("FLYAI_API_KEY", ""),
-            proxy_keys=tuple(k.strip() for k in os.getenv("PROXY_API_KEYS", "").split(",") if k.strip()),
+            proxy_keys=proxy_keys,
             public_model=os.getenv("PUBLIC_MODEL", "flyai-travel"),
             node_bin=os.getenv("NODE_BIN", "/usr/bin/node"),
             cli_path=(ROOT / os.getenv("FLYAI_CLI_PATH", "runtime/flyai-bundle.cjs")).resolve(),
@@ -71,6 +78,8 @@ class Settings:
             max_request=bounded("MAX_REQUEST_BYTES", 524288, 1024, 1048576),
             max_tokens=bounded("MAX_OUTPUT_TOKENS", 4096, 128, 16384), extra_body=extra,
             record_conversations=os.getenv("RECORD_CONVERSATIONS", "false").lower() == "true",
+            terminal_proxy_key_sha256=terminal_key,
+            terminal_session_idle=bounded("TERMINAL_SESSION_IDLE_SECONDS", 300, 60, 3600),
         )
 
     def missing(self):

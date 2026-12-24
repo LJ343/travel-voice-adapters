@@ -77,6 +77,37 @@ class ToolFailure(Exception):
     pass
 
 
+def no_flight_candidates(name, result):
+    message = result.get("message") if isinstance(result, dict) else None
+    return (
+        name == "search_flight"
+        and isinstance(result, dict)
+        and result.get("status") in (1, "1")
+        and result.get("data") is None
+        and isinstance(message, str)
+        and (
+            message == "机票：本次已查询范围内，行业未返回候选"
+            or message in {"机票：本次查询范围内暂无票源", "机票：本次查询范围内暂无票源。"}
+            or (message.startswith("机票：本次查询范围内暂无票源。已下发筛选条件（")
+                and message.endswith("），可能影响结果"))
+        )
+        and not result.get("error")
+        and result.get("isError") is not True
+    )
+
+
+def no_train_candidates(name, result):
+    return (
+        name == "search_train"
+        and isinstance(result, dict)
+        and result.get("status") in (1, "1")
+        and result.get("data") is None
+        and result.get("message") == "火车：无候选匹配指定站点，可改用城市查询"
+        and not result.get("error")
+        and result.get("isError") is not True
+    )
+
+
 def validate(name, arguments, today=None):
     if name not in REGISTRY:
         raise ToolFailure("不支持的工具；只允许公开的8类FlyAI搜索命令")
@@ -143,6 +174,8 @@ class FlyAI:
                 result = json.loads(out)
             except (ValueError, UnicodeDecodeError):
                 raise ToolFailure("FlyAI未返回有效JSON，本次未取得完整结果") from None
+            if no_flight_candidates(name, result) or no_train_candidates(name, result):
+                return result
             if not isinstance(result, dict) or result.get("isError") is True or result.get("error") or ("status" in result and result["status"] not in (0, "0")):
                 raise ToolFailure("FlyAI返回业务错误，本次搜索未成功")
             if not any(key in result for key in ("data", "content")):
