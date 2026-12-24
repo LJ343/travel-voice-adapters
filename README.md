@@ -31,4 +31,4 @@ python3.12 -m venv .venv
 5. 在仓库外以 0600 权限配置私密文件。将 `deploy/profile.env.example` 合并到 `$HERMES_HOME/.env`，将 `amap.env.example` 另存为 `~/.config/xiaode/amap.env`。其余四份环境文件去掉 `.example` 后置于 `~/hermes-8003/config/`。为内部 API 单独生成随机密钥，`API_SERVER_KEY` 与 `HERMES_INTERNAL_KEY` 必须相同。另生成终端密钥，`TERMINAL_KEY_SHA256` 只填该明文无换行的 SHA-256 十六进制摘要。保持模型和工具凭据分离。
 6. 校准 `places.json`、`knowledge/`、`source/app/knowledge/`、提示词及相关规则中的示例地点和企业介绍。使用自己的 TLS 证书和监听地址。检查两个 systemd 样例的用户名、隔离路径和解释器后先启动内部服务，再启动网关。只在隔离环境验证 `GET /healthz`、鉴权、会话、模拟工具和断流恢复。健康检查无法代替上游业务验收。
 
-回退时恢复同一版本的分支、私有配置和上游环境。补丁可在原版本上用 `git apply --reverse --check` 核验。旧适配器分别位于 [main](https://github.com/LJ343/umetrip-openai-adapter/tree/main) 和 [codex/flyai](https://github.com/LJ343/umetrip-openai-adapter/tree/codex/flyai)。FlyAI 元数据来源和许可见 [清单](source/docs/upstream/manifest.json) 与 [许可](source/docs/upstream/LICENSE)。
+回退时恢复同一版本的分支、私有配置和上游环境。补丁可在原版本上用 `git apply --reverse --check` 核验。旧适配器分别位于 [main](https://github.com/LJ343/travel-voice-adapters/tree/main) 和 [codex/flyai](https://github.com/LJ343/travel-voice-adapters/tree/codex/flyai)。FlyAI 元数据来源和许可见 [清单](source/docs/upstream/manifest.json) 与 [许可](source/docs/upstream/LICENSE)。
