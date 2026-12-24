@@ -274,8 +274,7 @@ async def query_travel(settings, name, arguments, now, *, client=None):
             if not source_items(raw):
                 return {"query":arguments,"returned":0,"answer":"本次结果没有符合条件的 G 字头车次，可指定始发和到达车站再查。"}
     else:
-        limit = 7 if name == "ai_search" else 15
-        raw = await FlyAI(replace(settings, tool_timeout=min(settings.tool_timeout, limit))).call(name, arguments)
+        raw = await FlyAI(replace(settings, tool_timeout=min(settings.tool_timeout, 15))).call(name, arguments)
     if name=="search_flight" and not source_items(raw) and raw.get("status") in (1,"1"):
         return {"query":arguments,"returned":0,"answer":"本次查询范围内没有匹配的机票，不能据此判断停飞或取消。"}
     if (name in rules.HOTELS or name=="search_poi") and (selection or access):

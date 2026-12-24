@@ -207,3 +207,16 @@ class CandidateEvidence(unittest.IsolatedAsyncioTestCase):
         ]:
             with self.subTest(text=text, destination=destination):
                 self.assertEqual(policy.ready_for_speech(["search_flight"], text, destination), expected)
+
+    async def test_ai_search_preserves_time_for_late_evidence(self):
+        from test_voice_rules import NOW
+        settings = travel.Settings.load()
+        for configured, expected in [(75, 15), (10, 10)]:
+            with self.subTest(configured=configured), patch.object(travel, "FlyAI") as cli:
+                settings.tool_timeout = configured
+                cli.return_value.call = AsyncMock(side_effect=travel.ToolFailure("timeout"))
+                with self.assertRaises(travel.ToolFailure):
+                    await travel.query_travel(settings, "ai_search", {"query":"旅行方案"}, NOW)
+                self.assertEqual(cli.call_args.args[0].tool_timeout, expected)
+                self.assertEqual(settings.tool_timeout, configured)
+                cli.return_value.call.assert_awaited_once()
