@@ -1,0 +1,46 @@
+# Merge into a clean, dedicated Hermes profile. Replace example.org first.
+model:
+  default: qwen3.8-flash
+  provider: custom:flyai-qwen
+  base_url: https://model.example.org/v1
+providers:
+  flyai-qwen:
+    api: https://model.example.org/v1
+    default_model: qwen3.8-flash
+    key_env: HERMES_CUSTOM_FLYAI_QWEN_API_KEY
+    transport: chat_completions
+    discover_models: false
+    extra_body: {enable_thinking: false, reasoning_effort: none}
+model_overrides:
+  qwen3.8-flash: {supports_reasoning: false}
+platform_toolsets:
+  api_server: [skills, mcp-flyai, robot-platform, web]
+  cli: [hermes-cli, robot-platform, web]
+gateway:
+  api_server: {max_concurrent_runs: 2}
+mcp_servers:
+  flyai:
+    command: /home/ubuntu/hermes-8003/python
+    args: [/home/ubuntu/hermes-8003/app/travel_mcp.py, /home/ubuntu/hermes-8003/config/mcp.env]
+    timeout: 90
+    connect_timeout: 15
+    tools: {resources: false, prompts: false}
+    env:
+      HERMES_HOME: /home/ubuntu/.hermes-flyai
+      HERMES_TRAVEL_AGENT_SOURCE: /home/ubuntu/hermes-agent
+      HERMES_TRAVEL_DEEPSEEK_NEWS_PLUGIN: /home/ubuntu/.hermes-flyai/plugins/deepseek-search-fetch/__init__.py
+plugins:
+  enabled: [flyai-news-policy, flyai-voice-policy, robot-platform, deepseek-search-fetch]
+  disabled: [hermes-mobile-app-connector]
+  entries:
+    deepseek-search-fetch:
+      settings: {need_content: false, extract_deadline: 12}
+web: {search_backend: deepseek, extract_backend: deepseek, keyless_rescue: false}
+memory: {memory_enabled: true, user_profile_enabled: false, write_approval: true, nudge_interval: 0}
+skills: {write_approval: true, inline_shell: false}
+security: {allow_lazy_installs: false}
+display:
+  platforms:
+    api_server: {interim_assistant_messages: false}
+tools:
+  tool_search: {enabled: 'off'}

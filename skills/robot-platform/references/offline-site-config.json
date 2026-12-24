@@ -1,0 +1,24 @@
+{
+  "source": "纯离线示例；不是现场验收表，不可用于真实执行",
+  "robots": {
+    "offline-mock-cleaning": {
+      "CLEANING": {
+        "CHARGE": {
+          "targetPointId": [
+            "mock-charge-station"
+          ]
+        },
+        "SUPPLY": {
+          "targetPointId": [
+            "mock-supply-station"
+          ]
+        },
+        "START_SCHEDULE": {
+          "scheduleId": [
+            "mock-schedule-01"
+          ]
+        }
+      }
+    }
+  }
+}

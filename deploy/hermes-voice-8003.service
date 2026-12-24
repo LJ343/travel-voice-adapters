@@ -1,0 +1,27 @@
+[Unit]
+Description=Hermes travel voice compatibility API (TCP 8003)
+After=hermes-travel.service
+Requires=hermes-travel.service
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/hermes-8003/app
+EnvironmentFile=/home/ubuntu/hermes-8003/config/voice-listener.env
+ExecStart=/home/ubuntu/hermes-8003/python /home/ubuntu/hermes-8003/app/voice_gateway.py /home/ubuntu/hermes-8003/config/voice.env
+Restart=on-failure
+RestartSec=5
+UMask=0077
+Nice=10
+CPUQuota=30%
+MemoryHigh=128M
+MemoryMax=224M
+TasksMax=20
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+InaccessiblePaths=-/opt/flyai-openai -/opt/openai-proxy -/var/lib/flyai-openai
+
+[Install]
+WantedBy=multi-user.target

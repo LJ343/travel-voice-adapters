@@ -1,0 +1,8 @@
+{
+  "device_site_name": "示例设备",
+  "airport_profile": "请配置已核实的机场资料。",
+  "company_profiles": {
+    "dechuang_digital": "请配置已经核实的企业介绍。",
+    "travelsky_cloud": "请配置已经核实的企业介绍。"
+  }
+}

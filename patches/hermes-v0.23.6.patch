@@ -1,0 +1,100 @@
+diff --git a/agent/turn_api_request.py b/agent/turn_api_request.py
+index f1b1a743..b3821b2a 100644
+--- a/agent/turn_api_request.py
++++ b/agent/turn_api_request.py
+@@ -183,6 +183,33 @@ def build_request_payload(
+     )
+ 
+ 
++def _text_stream_opt_in(agent, turn_id, original_user_message, api_kwargs):
++    """Only release tool-free speech if every held transform explicitly permits this turn."""
++    held = getattr(agent, "_held_transforms", ())
++    if (not held or getattr(agent, "platform", "") != "api_server"
++            or not isinstance(original_user_message, str)):
++        return
++    # Voice policy is installed only for the private terminal profile. Each
++    # request is evaluated again after tools and before the next model call.
++    for cb in held:
++        prepare = getattr(cb, "prepare_voice_request", None)
++        if prepare:
++            prepare(turn_id, original_user_message, api_kwargs)
++    if not getattr(agent, "stream_delta_callback", None):
++        return
++    try:
++        if len(held) != 2 or not all(getattr(cb, "allow_text_stream", None) and
++                cb.allow_text_stream(turn_id, original_user_message) is True for cb in held):
++            return
++    except Exception:
++        return
++    for field in ("tools", "tool_choice", "parallel_tool_calls", "functions", "function_call"):
++        api_kwargs.pop(field, None)
++    agent._hold_stream = False
++
++
++
++
+ def build_api_request(
+     agent: Any, *, api_messages: Any, _moa_prepared_request: Any, tools_for_api: Any,
+     system_message: Any, messages: Any, original_user_message: Any, approx_tokens: Any,
+@@ -199,6 +226,7 @@ def build_api_request(
+         api_request_id=api_request_id, effective_task_id=effective_task_id, turn_id=turn_id,
+     )
+     # The request about to go out keeps its own prefix warm while its reply generates.
++    _text_stream_opt_in(agent, turn_id, original_user_message, built.api_kwargs)
+     start_in_flight_prompt_cache_warming(agent, built.api_kwargs)
+     api_kwargs, api_messages, _moa_prepared_request = built.api_kwargs, built.api_messages, built._moa_prepared_request
+     _fire_pre_api_request_hook(
+diff --git a/gateway/platforms/api_server_openai_routes.py b/gateway/platforms/api_server_openai_routes.py
+index 15ed4081..06e07341 100644
+--- a/gateway/platforms/api_server_openai_routes.py
++++ b/gateway/platforms/api_server_openai_routes.py
+@@ -28,7 +28,7 @@ except ImportError:  # pragma: no cover - mirrors api_server's optional import
+ # Logger parity with the origin module (moved log records keep their name).
+ logger = logging.getLogger("gateway.platforms.api_server")
+ 
+-async def _iter_stream_items(stream_q, agent_task, response):
++async def _iter_stream_items(stream_q, agent_task, response, *, request=None):
+     """Yield agent stream items until EOS, writing SSE keepalives while idle.
+ 
+     Yields the ``None`` sentinel once so callers can run EOS-only work; when ``agent_task``
+@@ -37,7 +37,11 @@ async def _iter_stream_items(stream_q, agent_task, response):
+     from gateway.platforms.api_server import CHAT_COMPLETIONS_SSE_KEEPALIVE_SECONDS
+ 
+     last_activity = time.monotonic()
++    # Also check while events are arriving. Internal tool events can indefinitely
++    # postpone the next keepalive write, hiding a disconnect from the SSE writer.
+     while True:
++        if request is not None and (request.transport is None or request.transport.is_closing()):
++            raise ConnectionResetError("completion client disconnected")
+         try:
+             item = await asyncio.wait_for(stream_q.get(), timeout=0.5)
+         except TimeoutError:
+@@ -1172,7 +1176,8 @@ class OpenAICompatRoutesMixin:
+         content_sent = False
+         try:
+             await response.write(_sse_frame(_chunk({"role": "assistant"})))
+-            async for delta in _iter_stream_items(stream_q, agent_task, response):
++            cancel_on_close = request.headers.get("X-Hermes-Cancel-On-Disconnect") == "1"
++            async for delta in _iter_stream_items(stream_q, agent_task, response, request=request if cancel_on_close else None):
+                 if delta is None:
+                     break
+                 if isinstance(delta, tuple) and len(delta) == 2 and delta[0] == "__tool_progress__":
+@@ -1240,6 +1245,18 @@ class OpenAICompatRoutesMixin:
+             await response.write(_sse_frame(finish_chunk))
+             await response.write(b"data: [DONE]\n\n")
+         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, OSError):
++            # The wrapper awaits a shielded admission. Stop only this completion's
++            # exact generation before the wrapper drops the admission binding.
++            if (request.headers.get("X-Hermes-Cancel-On-Disconnect") == "1"
++                    and getattr(self, "_run_admission_aliases", {}).get(completion_id)):
++                try:
++                    from gateway.platforms.api_server_authority_runs import stop_run
++                    async with asyncio.timeout(2):
++                        await stop_run(self, completion_id)
++                except Exception as exc:
++                    logger.warning("Stream interruption failed: %s", type(exc).__name__)
++                finally:
++                    self._stopping_run_ids.discard(completion_id)
+             await _abandon_agent_task(agent_ref, agent_task, "SSE client disconnected")
+             logger.info("SSE client disconnected; interrupted agent task %s", completion_id)
+         except Exception:

@@ -1,0 +1,27 @@
+--- a/__init__.py
++++ b/__init__.py
+@@ -80,7 +80,7 @@
+ _BASE = _safe_base()
+ _SEARCH_URL = f"{_BASE}/v1/tools/search"
+ _FETCH_URL = f"{_BASE}/v1/tools/fetch"
+-_TIMEOUT = 30.0
++_TIMEOUT = 6.0
+ _SEARCH_LIMIT_CAP = 50  # DeepSeek count: 1-50
+ _SEARCH_QUERY_MAX = 128  # vendor: query 1-128 characters
+ _QUERY_CUT_FLOOR = 96  # don't chase a word boundary into a stub
+@@ -113,13 +113,13 @@
+ _RETRY_BACKOFF_S = (1.0, 2.0)
+ _RETRY_LIMIT = len(_RETRY_BACKOFF_S)
+ _RETRY_JITTER_S = 0.25
+-_RETRY_BUDGET_S = 40.0
++_RETRY_BUDGET_S = 7.0
+ _REQUEST_FLOOR_S = 0.5
+ # 110 plus the 0.5s floor sits inside Hermes' default 120s cap with room for the
+ # thread hop, and leaves the rest of the window to pages that would otherwise
+ # never be started. _extract_deadline additionally clamps this below
+ # web.extract_timeout when it can read it; the setting remains an upper bound.
+-_EXTRACT_DEADLINE_S = 110.0
++_EXTRACT_DEADLINE_S = 7.0
+ _EXTRACT_DEADLINE_SETTING = "extract_deadline"
+ _EXTRACT_DEADLINE_MIN_S = 5.0
+ _EXTRACT_DEADLINE_MAX_S = 115.0

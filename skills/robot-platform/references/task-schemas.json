@@ -1,0 +1,460 @@
+{
+  "registryVersion": 1,
+  "taskTypes": {
+    "CALL": {
+      "allowedRobotTypes": ["BAGGAGE_TRANSPORT", "DELIVERY"],
+      "schema": {
+        "type": "object",
+        "properties": {
+          "targetPointId": {
+            "type": "string",
+            "minLength": 1,
+            "x-nonblank": true
+          }
+        },
+        "required": [
+          "targetPointId"
+        ],
+        "additionalProperties": false
+      },
+      "optionFields": [
+        "targetPointId"
+      ],
+      "label": "呼叫机器人"
+    },
+    "DELIVERY": {
+      "label": "配送任务",
+      "robotLabels": {
+        "BAGGAGE_TRANSPORT": "行李配送",
+        "DELIVERY": "物品配送"
+      },
+      "robotVariants": {
+        "BAGGAGE_TRANSPORT": {
+          "schema": {
+            "type": "object",
+            "properties": {
+              "targetPointId": {
+                "type": "string",
+                "minLength": 1,
+                "x-nonblank": true
+              }
+            },
+            "required": ["targetPointId"],
+            "additionalProperties": false
+          },
+          "optionFields": ["targetPointId"]
+        },
+        "DELIVERY": {
+          "selector": {
+            "field": "deliveryMode",
+            "default": "REMOTE",
+            "normalize": "strict"
+          },
+          "variants": {
+            "REMOTE": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "deliveryMode": {"type": "string", "enum": ["REMOTE"]},
+                  "pickupPointId": {"type": "string", "minLength": 1, "x-nonblank": true},
+                  "destinationPointId": {"type": "string", "minLength": 1, "x-nonblank": true},
+                  "loadingCode": {"type": "string", "pattern": "^(?:1[3-9][0-9]{9})?$"},
+                  "unloadingCode": {"type": "string", "pattern": "^(?:1[3-9][0-9]{9})?$"}
+                },
+                "required": ["pickupPointId", "destinationPointId"],
+                "additionalProperties": false
+              },
+              "optionFields": ["pickupPointId", "destinationPointId"],
+              "label": "远程配送"
+            },
+            "ONSITE": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "deliveryMode": {"type": "string", "enum": ["ONSITE"]},
+                  "destinationPointId": {"type": "string", "minLength": 1, "x-nonblank": true},
+                  "unloadingCode": {"type": "string", "pattern": "^(?:1[3-9][0-9]{9})?$"}
+                },
+                "required": ["deliveryMode", "destinationPointId"],
+                "additionalProperties": false
+              },
+              "optionFields": ["destinationPointId"],
+              "label": "现场装货配送"
+            }
+          }
+        }
+      }
+    },
+    "DOOR_OPEN": {
+      "label": "打开舱门",
+      "robotVariants": {
+        "DELIVERY": {
+          "schema": {"type": "object", "properties": {}, "required": [], "additionalProperties": false},
+          "optionFields": []
+        }
+      }
+    },
+    "DOOR_CLOSE": {
+      "label": "关闭舱门",
+      "robotVariants": {
+        "DELIVERY": {
+          "schema": {"type": "object", "properties": {}, "required": [], "additionalProperties": false},
+          "optionFields": []
+        }
+      }
+    },
+    "TRAY_TRANSFER": {
+      "allowedRobotTypes": ["BAGGAGE_TRANSPORT"],
+      "schema": {
+        "type": "object",
+        "properties": {
+          "pickupPointId": {
+            "type": "string",
+            "minLength": 1,
+            "x-nonblank": true
+          },
+          "destinationPointId": {
+            "type": "string",
+            "minLength": 1,
+            "x-nonblank": true
+          }
+        },
+        "required": [
+          "pickupPointId",
+          "destinationPointId"
+        ],
+        "additionalProperties": false
+      },
+      "optionFields": [
+        "pickupPointId",
+        "destinationPointId"
+      ],
+      "label": "顶升任务"
+    },
+    "RECHARGE": {
+      "allowedRobotTypes": ["BAGGAGE_TRANSPORT", "TRAY_TRANSPORT", "COMPOSITE"],
+      "schema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "optionFields": [],
+      "label": "一键回充"
+    },
+    "AGV_JOB": {
+      "label": "AGV作业",
+      "robotLabels": {
+        "TRAY_TRANSPORT": "转运行李框",
+        "COMPOSITE": "抓取行李框"
+      },
+      "operationLabels": {
+        "MOVE": "移动",
+        "PICKUP": "取货",
+        "DROPOFF": "卸货"
+      },
+      "robotVariants": {
+        "TRAY_TRANSPORT": {
+          "schema": {
+            "type": "object",
+            "properties": {
+              "steps": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "siteId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "x-nonblank": true
+                    },
+                    "operation": {
+                      "type": "string",
+                      "minLength": 1,
+                      "x-nonblank": true,
+                      "enum": [
+                        "MOVE",
+                        "PICKUP",
+                        "DROPOFF"
+                      ],
+                      "x-normalize": "upper_trim"
+                    }
+                  },
+                  "required": [
+                    "siteId",
+                    "operation"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "steps"
+            ],
+            "additionalProperties": false
+          },
+          "optionFields": [
+            "steps.*.siteId"
+          ],
+          "operationFields": [
+            "steps.*.operation"
+          ]
+        },
+        "COMPOSITE": {
+          "schema": {
+            "type": "object",
+            "properties": {
+              "actions": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "destinationId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "x-nonblank": true
+                    },
+                    "loadIndex": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 100,
+                      "description": "本次动作抓取行李框的个数，1至100，无默认值。"
+                    }
+                  },
+                  "required": [
+                    "destinationId",
+                    "loadIndex"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "actions"
+            ],
+            "additionalProperties": false
+          },
+          "optionFields": [
+            "actions.*.destinationId"
+          ]
+        }
+      }
+    },
+    "AGV_ORDER": {
+      "allowedRobotTypes": [],
+      "schema": {
+        "type": "object",
+        "properties": {
+          "destinationId": {
+            "type": "string",
+            "minLength": 1,
+            "x-nonblank": true
+          },
+          "loadIndex": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "抓取行李框的个数，1至100；name仅展示，不决定数量。"
+          }
+        },
+        "required": [
+          "destinationId",
+          "loadIndex"
+        ],
+        "additionalProperties": false
+      },
+      "optionFields": [
+        "destinationId"
+      ],
+      "label": "抓取并转运行李框"
+    },
+    "CLEANING": {
+      "allowedRobotTypes": ["CLEANING"],
+      "selector": {
+        "field": "action",
+        "default": "EXECUTE_PROGRAM",
+        "normalize": "upper_trim"
+      },
+      "variants": {
+        "EXECUTE_PROGRAM": {
+          "schema": {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "minLength": 1,
+                "x-nonblank": true,
+                "enum": [
+                  "EXECUTE_PROGRAM"
+                ],
+                "x-normalize": "upper_trim"
+              },
+              "programId": {
+                "type": "string",
+                "minLength": 1,
+                "x-nonblank": true
+              }
+            },
+            "required": [
+              "programId"
+            ],
+            "additionalProperties": false
+          },
+          "optionFields": [
+            "programId"
+          ],
+          "onsiteFields": [],
+          "label": "清扫任务"
+        },
+        "CHARGE": {
+          "schema": {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "minLength": 1,
+                "x-nonblank": true,
+                "enum": [
+                  "CHARGE"
+                ],
+                "x-normalize": "upper_trim"
+              },
+              "targetPointId": {
+                "type": "string",
+                "minLength": 1,
+                "x-nonblank": true
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "additionalProperties": false
+          },
+          "optionFields": [],
+          "onsiteFields": [
+            "targetPointId"
+          ],
+          "label": "充电任务"
+        },
+        "SUPPLY": {
+          "schema": {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "minLength": 1,
+                "x-nonblank": true,
+                "enum": [
+                  "SUPPLY"
+                ],
+                "x-normalize": "upper_trim"
+              },
+              "targetPointId": {
+                "type": "string",
+                "minLength": 1,
+                "x-nonblank": true
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "additionalProperties": false
+          },
+          "optionFields": [],
+          "onsiteFields": [
+            "targetPointId"
+          ],
+          "label": "补给任务"
+        },
+        "RETURN_HOME": {
+          "schema": {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "minLength": 1,
+                "x-nonblank": true,
+                "enum": [
+                  "RETURN_HOME"
+                ],
+                "x-normalize": "upper_trim"
+              }
+            },
+            "required": [
+              "action"
+            ],
+            "additionalProperties": false
+          },
+          "optionFields": [],
+          "onsiteFields": [],
+          "label": "一键返航"
+        },
+        "RETURN_TO_POINT": {
+          "schema": {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "minLength": 1,
+                "x-nonblank": true,
+                "enum": [
+                  "RETURN_TO_POINT"
+                ],
+                "x-normalize": "upper_trim"
+              },
+              "targetPointId": {
+                "type": "string",
+                "minLength": 1,
+                "x-nonblank": true
+              }
+            },
+            "required": [
+              "action",
+              "targetPointId"
+            ],
+            "additionalProperties": false
+          },
+          "optionFields": [
+            "targetPointId"
+          ],
+          "onsiteFields": [],
+          "label": "返回返航点"
+        },
+        "START_SCHEDULE": {
+          "schema": {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "minLength": 1,
+                "x-nonblank": true,
+                "enum": [
+                  "START_SCHEDULE"
+                ],
+                "x-normalize": "upper_trim"
+              },
+              "scheduleId": {
+                "type": "string",
+                "minLength": 1,
+                "x-nonblank": true
+              }
+            },
+            "required": [
+              "action",
+              "scheduleId"
+            ],
+            "additionalProperties": false
+          },
+          "optionFields": [],
+          "onsiteFields": [
+            "scheduleId"
+          ],
+          "label": "启动已有定时任务"
+        }
+      },
+      "label": "清洁指令"
+    }
+  }
+}

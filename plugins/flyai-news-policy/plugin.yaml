@@ -1,0 +1,6 @@
+name: flyai-news-policy
+version: "1.0.0"
+description: Limit the voice news search to one call per turn and preserve the requested day.
+provides_hooks:
+  - pre_llm_call
+  - pre_tool_call

@@ -1,0 +1,308 @@
+{
+  "offline": true,
+  "fixtureNotice": "全部为虚构离线模拟数据，不代表现场状态、站点或许可；不访问平台。",
+  "robots": [
+    {
+      "id": "offline-mock-robot",
+      "name": "行李模拟机器人",
+      "type": "BAGGAGE_TRANSPORT",
+      "onlineStatus": "ONLINE",
+      "managementStatus": "ONLINE",
+      "workStatus": "IDLE",
+      "battery": 75,
+      "position": null,
+      "lastSeenAt": "2026-10-13T06:00:00Z",
+      "supportedTaskTypes": [
+        "CALL",
+        "DELIVERY",
+        "TRAY_TRANSFER",
+        "RECHARGE"
+      ],
+      "currentTaskId": "offline-mock-task"
+    },
+    {
+      "id": "offline-mock-cleaning",
+      "name": "清扫模拟机器人",
+      "type": "CLEANING",
+      "onlineStatus": "ONLINE",
+      "managementStatus": "ONLINE",
+      "workStatus": "IDLE",
+      "battery": 75,
+      "position": null,
+      "lastSeenAt": "2026-10-13T06:00:00Z",
+      "supportedTaskTypes": [
+        "CLEANING"
+      ],
+      "currentTaskId": null
+    },
+    {
+      "id": "offline-mock-tray",
+      "name": "转运模拟机器人",
+      "type": "TRAY_TRANSPORT",
+      "onlineStatus": "ONLINE",
+      "managementStatus": "ONLINE",
+      "workStatus": "IDLE",
+      "battery": 75,
+      "position": null,
+      "lastSeenAt": "2026-10-13T06:00:00Z",
+      "supportedTaskTypes": [
+        "AGV_JOB"
+      ],
+      "currentTaskId": null
+    },
+    {
+      "id": "offline-mock-composite",
+      "name": "复合模拟机器人",
+      "type": "COMPOSITE",
+      "onlineStatus": "ONLINE",
+      "managementStatus": "ONLINE",
+      "workStatus": "IDLE",
+      "battery": 75,
+      "position": null,
+      "lastSeenAt": "2026-10-13T06:00:00Z",
+      "supportedTaskTypes": [
+        "AGV_JOB",
+        "AGV_ORDER"
+      ],
+      "currentTaskId": null
+    },
+    {
+      "id": "offline-mock-spherical",
+      "name": "球形模拟机器人",
+      "type": "SPHERICAL",
+      "onlineStatus": "ONLINE",
+      "managementStatus": "ONLINE",
+      "workStatus": "IDLE",
+      "battery": 75,
+      "position": null,
+      "lastSeenAt": "2026-10-13T06:00:00Z",
+      "supportedTaskTypes": [],
+      "currentTaskId": null
+    }
+  ],
+  "task_options": [
+    {
+      "robotId": "offline-mock-robot",
+      "taskType": "CALL",
+      "options": [
+        {
+          "id": "mock-point-1",
+          "name": "离线模拟 mock-point-1"
+        },
+        {
+          "id": "mock-point-2",
+          "name": "离线模拟 mock-point-2"
+        }
+      ],
+      "refreshedAt": "2026-10-13T06:00:00Z",
+      "operations": []
+    },
+    {
+      "robotId": "offline-mock-robot",
+      "taskType": "DELIVERY",
+      "options": [
+        {
+          "id": "mock-point-1",
+          "name": "离线模拟 mock-point-1"
+        },
+        {
+          "id": "mock-point-2",
+          "name": "离线模拟 mock-point-2"
+        }
+      ],
+      "refreshedAt": "2026-10-13T06:00:00Z",
+      "operations": []
+    },
+    {
+      "robotId": "offline-mock-robot",
+      "taskType": "TRAY_TRANSFER",
+      "options": [
+        {
+          "id": "mock-point-1",
+          "name": "离线模拟 mock-point-1"
+        },
+        {
+          "id": "mock-point-2",
+          "name": "离线模拟 mock-point-2"
+        }
+      ],
+      "refreshedAt": "2026-10-13T06:00:00Z",
+      "operations": []
+    },
+    {
+      "robotId": "offline-mock-robot",
+      "taskType": "RECHARGE",
+      "options": [],
+      "refreshedAt": "2026-10-13T06:00:00Z",
+      "operations": []
+    },
+    {
+      "robotId": "offline-mock-cleaning",
+      "taskType": "CLEANING",
+      "options": [
+        {
+          "id": "mock-program-01",
+          "name": "离线模拟 mock-program-01"
+        }
+      ],
+      "refreshedAt": "2026-10-13T06:00:00Z",
+      "operations": [],
+      "action": "EXECUTE_PROGRAM"
+    },
+    {
+      "robotId": "offline-mock-cleaning",
+      "taskType": "CLEANING",
+      "options": [],
+      "refreshedAt": "2026-10-13T06:00:00Z",
+      "operations": [],
+      "action": "CHARGE"
+    },
+    {
+      "robotId": "offline-mock-cleaning",
+      "taskType": "CLEANING",
+      "options": [],
+      "refreshedAt": "2026-10-13T06:00:00Z",
+      "operations": [],
+      "action": "SUPPLY"
+    },
+    {
+      "robotId": "offline-mock-cleaning",
+      "taskType": "CLEANING",
+      "options": [],
+      "refreshedAt": "2026-10-13T06:00:00Z",
+      "operations": [],
+      "action": "RETURN_HOME"
+    },
+    {
+      "robotId": "offline-mock-cleaning",
+      "taskType": "CLEANING",
+      "options": [
+        {
+          "id": "mock-return-point-01",
+          "name": "离线模拟 mock-return-point-01"
+        }
+      ],
+      "refreshedAt": "2026-10-13T06:00:00Z",
+      "operations": [],
+      "action": "RETURN_TO_POINT"
+    },
+    {
+      "robotId": "offline-mock-cleaning",
+      "taskType": "CLEANING",
+      "options": [],
+      "refreshedAt": "2026-10-13T06:00:00Z",
+      "operations": [],
+      "action": "START_SCHEDULE"
+    },
+    {
+      "robotId": "offline-mock-tray",
+      "taskType": "AGV_JOB",
+      "options": [
+        {
+          "id": "mock-point-1",
+          "name": "离线模拟 mock-point-1"
+        },
+        {
+          "id": "mock-point-2",
+          "name": "离线模拟 mock-point-2"
+        }
+      ],
+      "refreshedAt": "2026-10-13T06:00:00Z",
+      "operations": [
+        {
+          "id": "MOVE",
+          "name": "MOVE"
+        },
+        {
+          "id": "PICKUP",
+          "name": "PICKUP"
+        },
+        {
+          "id": "DROPOFF",
+          "name": "DROPOFF"
+        }
+      ]
+    },
+    {
+      "robotId": "offline-mock-composite",
+      "taskType": "AGV_ORDER",
+      "options": [
+        {
+          "id": "mock-point-1",
+          "name": "离线模拟 mock-point-1"
+        },
+        {
+          "id": "mock-point-2",
+          "name": "离线模拟 mock-point-2"
+        }
+      ],
+      "refreshedAt": "2026-10-13T06:00:00Z",
+      "operations": []
+    },
+    {
+      "robotId": "offline-mock-composite",
+      "taskType": "AGV_JOB",
+      "options": [
+        {
+          "id": "mock-grab-point-1",
+          "name": "离线模拟抓取点1",
+          "type": "STATION"
+        },
+        {
+          "id": "mock-grab-point-2",
+          "name": "离线模拟抓取点2",
+          "type": "STATION"
+        }
+      ],
+      "refreshedAt": "2026-10-13T06:00:00Z",
+      "operations": []
+    }
+  ],
+  "tasks": {
+    "offline-mock-task": {
+      "platformTaskId": "offline-mock-task",
+      "robotId": "offline-mock-robot",
+      "name": "离线呼叫模拟",
+      "taskType": "CALL",
+      "status": "EXECUTING",
+      "progress": 0,
+      "priority": 50,
+      "allowedActions": [
+        "CANCEL"
+      ],
+      "resultCode": null,
+      "resultMessage": null,
+      "createdAt": "2026-10-13T06:00:00Z",
+      "queuedAt": "2026-10-13T06:00:00Z",
+      "startedAt": "2026-10-13T06:00:01Z",
+      "completedAt": null,
+      "updatedAt": "2026-10-13T06:00:01Z",
+      "steps": [],
+      "attemptNumber": 1,
+      "attemptHistory": [],
+      "request": {
+        "name": "离线呼叫模拟",
+        "robotId": "offline-mock-robot",
+        "taskType": "CALL",
+        "priority": 50,
+        "parameters": {
+          "targetPointId": "mock-point-1"
+        },
+        "snapshotSource": "SUBMITTED",
+        "complete": true
+      }
+    }
+  },
+  "commands": {
+    "offline-mock-task": {
+      "offline-mock-control": {
+        "platformTaskId": "offline-mock-task",
+        "commandId": "offline-mock-control",
+        "action": "CANCEL",
+        "status": "CREATED",
+        "createdAt": "2026-10-13T06:00:02Z",
+        "completedAt": null
+      }
+    }
+  }
+}

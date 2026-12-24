@@ -1,0 +1,14 @@
+{
+  "eventId": "offline-mock-event",
+  "eventType": "ROBOT_STATE_CHANGED",
+  "schemaVersion": "1.0",
+  "robotId": "offline-mock-robot",
+  "deviceTime": null,
+  "receivedTime": "2026-10-13T06:00:00Z",
+  "traceId": "offline-mock-trace",
+  "data": {
+    "id": "offline-mock-robot",
+    "onlineStatus": "ONLINE",
+    "workStatus": "IDLE"
+  }
+}

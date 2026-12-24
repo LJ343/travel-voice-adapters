@@ -1,0 +1,8 @@
+name: robot-platform
+version: "1.0.0"
+description: Native Hermes robot Skill, with explicit offline simulation and read-only platform support.
+provides_tools:
+  - robot_platform_dispatch
+provides_hooks:
+  - pre_llm_call
+  - transform_llm_output

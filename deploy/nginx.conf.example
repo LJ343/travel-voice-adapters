@@ -1,0 +1,22 @@
+server {
+    listen 192.0.2.10:8003 ssl;
+    server_name voice.example.org;
+
+    ssl_certificate /var/lib/hermes-8003-tls/acme/live/voice.example.org/fullchain.pem;
+    ssl_certificate_key /var/lib/hermes-8003-tls/acme/live/voice.example.org/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    add_header Strict-Transport-Security "max-age=86400" always;
+    access_log off;
+
+    location ~ ^/(healthz|v1/((keepalive|voice)/)?(models|chat/completions))$ {
+        proxy_pass http://127.0.0.1:8003;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_read_timeout 120s;
+    }
+
+    location / {
+        return 404;
+    }
+}

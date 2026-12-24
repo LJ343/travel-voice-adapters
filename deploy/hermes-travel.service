@@ -1,0 +1,30 @@
+[Unit]
+Description=Hermes travel agent (private API)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/hermes-agent
+Environment=HERMES_HOME=/home/ubuntu/.hermes-flyai
+Environment=HERMES_DISABLE_LAZY_INSTALLS=1
+Environment=HERMES_TIMEZONE=Asia/Shanghai
+EnvironmentFile=/home/ubuntu/hermes-8003/config/hermes-api.env
+ExecStart=/home/ubuntu/hermes-agent/.hermes/bin/hermes gateway run
+Restart=on-failure
+RestartSec=5
+UMask=0077
+Nice=10
+CPUQuota=50%
+MemoryHigh=512M
+MemoryMax=768M
+TasksMax=96
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+InaccessiblePaths=-/opt/flyai-openai -/opt/openai-proxy -/var/lib/flyai-openai
+
+[Install]
+WantedBy=multi-user.target

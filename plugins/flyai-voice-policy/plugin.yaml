@@ -1,0 +1,8 @@
+name: flyai-voice-policy
+version: "1.0.0"
+description: Keep short voice requests grounded in the current travel plan.
+provides_hooks:
+  - pre_llm_call
+  - pre_tool_call
+  - post_tool_call
+  - transform_llm_output
