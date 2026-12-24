@@ -1,19 +1,22 @@
-# 航旅纵横 / FlyAI 的 OpenAI 兼容接口
+# Travel Voice Adapters · 旅行查询与语音终端
 
-将旅行查询服务接入标准 OpenAI Chat Completions 文本对话接口。本仓库使用两个独立分支维护不同的上游；当前默认分支 **main 对接航旅纵横 qianrang**。
+本仓库分支分别维护三套 OpenAI 兼容接入。新接入小德语音终端，请从 [Hermes 分支](https://github.com/LJ343/umetrip-openai-adapter/tree/codex/hermes-8003) 开始。
 
-- **[main：航旅纵横](https://github.com/LJ343/umetrip-openai-adapter/tree/main)**：现有8000服务的协议适配器，对接航旅纵横上游 SSE，提供流式、非流式、会话适配及卡片清理。查询与业务工具由航旅纵横上游调度，无需另配大模型。
-- **[codex/flyai：FlyAI](https://github.com/LJ343/umetrip-openai-adapter/tree/codex/flyai)**：独立8002服务，通过兼容 OpenAI 工具调用的大模型调度 FlyAI 官方 CLI，支持八类旅行查询与多轮追问，无需安装 OpenClaw。需要独立配置大模型 Key、FlyAI Key 和接口访问 Key，安装步骤见该分支 README。
+| 分支 | 示例端口 | 用途 |
+| --- | --- | --- |
+| [codex/hermes-8003](https://github.com/LJ343/umetrip-openai-adapter/tree/codex/hermes-8003) | 8003 | Hermes 语音网关、Qwen 工具调度、旅行和地图查询、联网检索、机器人模拟、部署样例及上游补丁 |
+| [main](https://github.com/LJ343/umetrip-openai-adapter/tree/main) | 8000 | 航旅纵横 qianrang 的 SSE、非流式与会话适配 |
+| [codex/flyai](https://github.com/LJ343/umetrip-openai-adapter/tree/codex/flyai) | 8002 | 独立 FlyAI 旅行中转历史归档，保留八类查询、终端会话和回归测试 |
 
-两个分支的源码、配置、依赖和服务单元分别维护。FlyAI 分支不能直接覆盖航旅纵横服务目录；新增8002服务应独立部署，不替换或重启8000。仓库不提供实际 API Key、私有会话或生产原始日志。
+每个分支有独立的运行目录、依赖和配置。Hermes 使用自己的查询工具，可独立运行。请单独配置密钥和授权，避免跨服务覆盖。端口和回环地址仅用于示例。带日期的时刻、票价和库存仅说明当时的测试情况。
 
-以下说明仅针对 **main / 航旅纵横**，其中带日期的测试与运维记录为历史资料，不代表当前票价、余票或最新业务状态。
+## main 分支使用说明
 
 > 2026-10-22 维护说明：下方早期灰度测试只作历史记录。生产环境的广泛测试未复现固定约60秒断流；机票报价在上游更新后已恢复返回航班和价格。城市/机场范围理解与部分业务知识仍有上游问题。个人身份、真实预订、支付、值机和退改签办理尚未验收。卡片引导语清理与完整回退见 [OPERATIONS.md](OPERATIONS.md)。
 
-本地项目：`/home/liujie/code/openai-proxy`。Ubuntu 现有部署：`/opt/openai-proxy`，systemd 服务名 `openai-proxy`。
+本地项目：`~/code/openai-proxy`。Ubuntu 现有部署：`/opt/openai-proxy`，systemd 服务名 `openai-proxy`。
 
-2026-10-21 17:23（北京时间）服务器已切换到生产上游 `https://assistant.umetrip.com/gateway/api/web/sse/v1/chat/completions`。平台继续使用 `http://162.14.82.104:8000/v1/keepalive/chat/completions`、模型 `qianrang` 和原中转密钥。此次切换仅修改服务器 `.env` 的 `UPSTREAM_URL`；卡片、正文、会话、超时和日志配置不变。新部署模板使用生产地址；代码未配置 URL 时的历史兜底仍是灰度，部署时必须显式配置。
+2026-10-21 17:23（北京时间）服务器已切换到生产上游 `https://assistant.umetrip.com/gateway/api/web/sse/v1/chat/completions`。平台继续使用 `http://127.0.0.1:8000/v1/keepalive/chat/completions`、模型 `qianrang` 和原中转密钥。此次切换仅修改服务器 `.env` 的 `UPSTREAM_URL`；卡片、正文、会话、超时和日志配置不变。新部署模板使用生产地址；代码未配置 URL 时的历史兜底仍是灰度，部署时必须显式配置。
 
 本版按“保留上游输出，移除卡片”的要求调整，只负责协议包装，不调用其他模型改写答案，也不代替上游执行办理业务。
 
@@ -74,10 +77,10 @@ STREAM_WAIT_MESSAGE='正在处理，请稍等。\n\n'
 如果平台仍卡在非流式兼容性检测，可将模型 URL 改为：
 
 ```text
-http://162.14.82.104:8000/v1/keepalive/chat/completions
+http://127.0.0.1:8000/v1/keepalive/chat/completions
 ```
 
-仍使用 `qianrang` 和现有中转密钥。此入口运行在同一个服务/端口，原 `/v1/chat/completions` 保持原有行为；SDK 使用新入口时 base_url 为 `http://162.14.82.104:8000/v1/keepalive`，模型列表也提供在该路径下。
+仍使用 `qianrang` 和现有中转密钥。此入口运行在同一个服务/端口，原 `/v1/chat/completions` 保持原有行为；SDK 使用新入口时 base_url 为 `http://127.0.0.1:8000/v1/keepalive`，模型列表也提供在该路径下。
 
 对 `stream:false`，完整结果 3 秒内返回就原样响应；3 秒后仍未完成则先发 JSON 允许的换行空白，之后每 3 秒继续发空白，最后追加**一份完整的 `chat.completion` JSON**。成功的响应仍为 `application/json`，正文内容不添加“请稍等”，不丢字、不返回 SSE、不让客户端轮询，也不提前返回一个假的成功回答。客户端 JSON 解析会自然忽略开头空白。流式请求走现有 SSE 处理。
 
@@ -180,7 +183,7 @@ python3 -m venv .venv
 
 更新顺序为先修改本地并通过测试，再部署到现有服务器。部署时需先备份代码和 `.env`，上传源码后核对上述四项配置，再重启 `openai-proxy` 并验收；依赖版本未变，无须重新安装系统环境。后台地址和 modelId 无须因本次改动改变。
 
-后台地址：`http://162.14.82.104:8000/v1/chat/completions`；OpenAI SDK 的 base_url 使用 `http://162.14.82.104:8000/v1`。
+后台地址：`http://127.0.0.1:8000/v1/chat/completions`；OpenAI SDK 的 base_url 使用 `http://127.0.0.1:8000/v1`。
 
 ## 业务边界
 
