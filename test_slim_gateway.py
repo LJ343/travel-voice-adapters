@@ -53,7 +53,7 @@ class Gateway(unittest.IsolatedAsyncioTestCase):
         await self.server.start_server()
         self.url=patch.object(g,'BACKEND',str(self.server.make_url('')).rstrip('/'))
         self.url.start()
-        settings=SimpleNamespace(max_request=65536,state_dir=Path(self.temp.name),proxy_keys=(),llm_key='',flyai_key='',llm_model='qwen4-max')
+        settings=SimpleNamespace(max_request=65536,state_dir=Path(self.temp.name),proxy_keys=(),llm_key='',flyai_key='',llm_model='qwen3.8-flash')
         self.client=TestClient(TestServer(g.create_app(settings,hashlib.sha256(b"test").hexdigest(),"local")))
         await self.client.start_server()
 

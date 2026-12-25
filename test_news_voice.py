@@ -21,12 +21,12 @@ class VoiceNews(unittest.IsolatedAsyncioTestCase):
     def test_names(self):
         for text in ["飞猪发布了出行趋势。", "据高德地图公告，地图已更新。", "DeepSeek 和 Qwen3.8-Flash 有什么区别？",
                      "据飞猪官方公告，高德地图上线新功能。", "该公司与百炼合作。", "小猪的名字叫飞猪。"]:
-            self.assertEqual(g.present(text, "qwen4-max"), text)
+            self.assertEqual(g.present(text, "qwen3.8-flash"), text)
 
     def test_providers(self):
         for text in ["本次查询由飞猪提供。", "本次路线由高德地图提供。", "我使用的模型是Qwen3.8-Flash。", "我使用的模型是Qwen4-Max。",
                      "本次查询使用的是 DeepSeek。", "从高德地图查到约六公里。"]:
-            self.assertNotRegex(g.present(text,"qwen4-max"),r"飞猪|高德|Qwen|DeepSeek")
+            self.assertNotRegex(g.present(text,"qwen3.8-flash"),r"飞猪|高德|Qwen|DeepSeek")
 
     async def test_stream(self):
         async def events():
@@ -36,7 +36,7 @@ class VoiceNews(unittest.IsolatedAsyncioTestCase):
             yield 'data: [DONE]'
         out=[]
         async def emit(s): out.append(s)
-        result,finish,done,_=await g.voice_stream(None,SimpleNamespace(aiter_lines=events),'qwen4-max',emit)
+        result,finish,done,_=await g.voice_stream(None,SimpleNamespace(aiter_lines=events),'qwen3.8-flash',emit)
         self.assertTrue(done and finish=="stop")
         self.assertEqual(''.join(out),result)
         self.assertTrue(result.startswith("据飞猪公告，高德地图与DeepSeek合作。"))
@@ -54,7 +54,7 @@ class VoiceNews(unittest.IsolatedAsyncioTestCase):
         async def emit(part):
             spoken.append(part)
 
-        result, finish, done, _ = await g.voice_stream(None, SimpleNamespace(aiter_lines=events), "qwen4-max", emit)
+        result, finish, done, _ = await g.voice_stream(None, SimpleNamespace(aiter_lines=events), "qwen3.8-flash", emit)
         self.assertEqual((result, finish, done), ("有效正文。", "stop", True))
         self.assertEqual(spoken, [result])
 
