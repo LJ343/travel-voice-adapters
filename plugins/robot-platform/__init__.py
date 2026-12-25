@@ -1,4 +1,4 @@
-"""Production Hermes entry point for the read-only robot integration."""
+"""Production Hermes entry point for the robot integration."""
 
 from .robot_tool import register_robot
 

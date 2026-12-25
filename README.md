@@ -40,3 +40,9 @@ python3.12 -m venv .venv
 - 航班 comparison 提供筛选后候选总数、直达数、到达城市及最多十条核对数据，优先包含本次有报价中最低及耗时最短的行程。保留时刻、价格和跨日信息，缺价不参与比价。仅限省级目的地扩展城市，具体机场仍严格筛选。ai_search 沿用 15 秒单次上限，受更短的工具配置和整轮剩余时间约束。超时只表示未能确认，不能当作没有结果。
 - [省市表](province_cities.json) 随 voice_rules.py 一起使用，取自 [Administrative-divisions-of-China 的 pc.json](https://github.com/modood/Administrative-divisions-of-China/blob/master/dist/pc.json)（[WTFPL](https://github.com/modood/Administrative-divisions-of-China/blob/master/LICENSE)）。仅覆盖表中省和自治区列出的城市，省市同名时用完整省名。后续更新行政区划时重新核对。
 - 修改后运行整套离线回归。除目标场景外保留会话边界、并发、取消、流式和非流式、天气、新闻、地图、酒店、出行比较、机器人离线模拟等检查。模型回放应分别报告首段有效正文和完整耗时，注明工具数据来源及长尾。
+
+### 机器人执行开关
+
+原生工具使用私有 `HERMES_HOME/robot-native.json`，权限 0600。默认禁止写入，只有明确设置布尔值 `writes_enabled=true` 并已获平台授权才开放真实调度。公共入口使用服务账号已有的设备与动作权限，请按现场范围配置账号。要停用后续写请求，将开关改回 false，已受理任务仍须另外核对状态。不要把配置、点位、凭据、任务记录或运行日志提交到仓库。
+
+可选的 `intent_parser` 使用同一私有配置中的 `endpoint`、`model` 和 `key_env`（凭据环境变量名），供 Skill 解析复杂原话。既有参数校验和预检仍然生效。带“离线模拟：”前缀或存在 `.robot-simulation-only` 的隔离目录使用模拟数据。自动化测试禁止连接真实机器人平台。

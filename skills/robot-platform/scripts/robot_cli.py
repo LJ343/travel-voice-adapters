@@ -82,6 +82,13 @@ def dispatch(args, source=None, *, delivery_scope=None, prior_task_id=None):
             body = create_request_body(args.robot_id, args.task_type, args.name, params, args.priority, registry)
             path = '/api/v1/external/tasks'
             def check():
+                if source.client.config.get("voice_dispatch"):
+                    if hasattr(source, "invalidate_status"):
+                        source.invalidate_status()
+                    robot = source.robot(args.robot_id)
+                    if (robot.get("workStatus") not in ("IDLE", "CHARGING") or robot.get("currentTaskId")
+                            or robot.get("managementStatus") not in ("ONLINE", "ENABLED")):
+                        raise RobotError("ROBOT_UNAVAILABLE", "设备未处于可接单的空闲或充电状态，本轮没有下发任务。")
                 site = read_json(args.site_config, 'SITE_CONFIGURATION_INVALID') if args.site_config else None
                 checked, warnings = create_payload(source, args.robot_id, args.task_type, args.name, params,
                                                    args.priority, registry, site, prior_task_id=prior_task_id)
@@ -93,6 +100,8 @@ def dispatch(args, source=None, *, delivery_scope=None, prior_task_id=None):
             if args.reason is not None: body['reason'] = args.reason
             path = '/api/v1/external/tasks/' + segment(args.task_id) + '/commands'
             def check():
+                if source.client.config.get("voice_dispatch") and hasattr(source, "invalidate_status"):
+                    source.invalidate_status()
                 checked, current, warnings = control_payload(source, args.task_id, args.action, args.reason)
                 if args.action == 'RETRY':
                     robot = source.robot(current.get('robotId'))
