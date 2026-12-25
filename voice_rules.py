@@ -458,9 +458,9 @@ def jiaxing_forecast(body, now):
     conditions=summary[1]
     if re.search("后天|后半夜|夜里|白天|晚上|转雨|雪|雷|冰雹",conditions):
         return None
-    if not re.fullmatch("[晴到多云阴有无局部小中大雨阵转间早晨雾霾，]+",conditions):
+    if not re.fullmatch("[晴到少多云阴有无局部小中大雨阵转间早晨雾霾，]+",conditions):
         return None
     if re.search("明天(?:夜里|晚上|夜间)|明晚",forecast):
         return None
-    rain="，预计无雨" if "雨" not in conditions else ""
-    return f"{conditions}{rain}，最高气温{high[1]}℃，市区最低气温{low[1]}℃。"
+    period = "早晨" if "早晨" in low[0] else ""
+    return f"{conditions}，白天最高气温{high[1]}℃，市区{period}最低气温{low[1]}℃。"

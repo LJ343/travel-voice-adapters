@@ -444,3 +444,69 @@ class TripRecommendations(unittest.IsolatedAsyncioTestCase):
         self.assertIn("XY1002比G102早到360分钟，耗时少60分钟，报价低220元", fast)
         result = await self.query(flights, [dict(trains[0],price=None)], single_choice=True)
         self.assertNotIn("报价", str(result["pair"]["matched_differences"]))
+
+    def test_missing_weather_source_is_not_attributed(self):
+        for message, solo in [("按中央气象台查明天天气",True),("查天气，顺便查航班",False)]:
+            name = "mcp__flyai__search_weather"
+            policy.read_turn("source-check",message)
+            policy.skip_search(name, "source-check", {})
+            policy.record_search(name,"source-check",{"source_status":"unverified","unavailable":True,"answer":"未核实到所要求的预报。"})
+            reply = policy.grounded_reply(turn_id="source-check")
+            self.assertEqual(reply, "未核实到所要求的预报。" if solo else None)
+
+    def test_weather_subject_retains_extremes_and_wind(self):
+        subject = policy.weather_context("明天的最高和最低气温以及风向",{"subject":"天气预报"})
+        for term in ("最高","最低","风向"):
+            self.assertIn(term,subject)
+
+    def test_explicit_single_or_comparison(self):
+        for q, single in [("明天从甲去乙选一趟不要备选",True),("给两条，比较到达时间",False)]:
+            policy.read_turn("qty", q)
+            try:
+                result = policy.skip_search(policy.FAST_TRIP_TOOL,"qty",{"mode":"rail"})
+                self.assertEqual(result["args"]["single_choice"],single)
+            finally:
+                policy.grounded_reply(turn_id="qty")
+
+    def test_single_choice_also_on_ticket_tools(self):
+        for name, text, one in [
+            ("search_train","明天去乙地，高铁只选一趟",True),
+            ("search_flight","明天只坐飞机，推荐一班航班",True),
+            ("search_train","明天推荐两趟高铁",False),
+            ("search_train","明天有哪些高铁",False),
+            ("search_flight","明天所有直飞航班，别选了",False),
+        ]:
+            tool = "mcp__flyai__" + name
+            policy.read_turn("solo",text)
+            try:
+                policy.skip_search(tool, "solo", {})
+                policy.record_search(tool, "solo", {"answer":"候选", "returned":4})
+                payload = {"messages":[{"role":"system","content":"正常口播"}]}
+                policy.prepare_voice_request("solo",text,payload)
+                self.assertEqual("只输出一条行程" in payload["messages"][0]["content"],one)
+            finally:
+                policy.grounded_reply(turn_id="solo")
+
+    async def test_open_recommendation_keeps_verified_alternatives(self):
+        from test_voice_rules import item
+        result = await self.query([item("XY1001","06:00","09:00",500)],
+                                  [dict(item("G101","06:30","10:00"),price=330)])
+        self.assertIn("备选", result["scope"])
+        self.assertNotIn("单方案", result["scope"])
+        for text in ["帮我选个合适的","只坐高铁，请推荐","飞机高铁哪个比较好"]:
+            self.assertFalse(policy.choose_one(text))
+        self.assertTrue(policy.choose_one("只给我一条路线"))
+        self.assertFalse(policy.choose_one("各推荐一趟，比较价格"))
+
+    def test_weather_followup_uses_current_forecast_only(self):
+        for text, only in [("改成明天呢",True),("那明天和今天比呢",False),("明天天气和航班呢",False)]:
+            name = "mcp__flyai__search_weather"
+            policy.read_turn("day",text)
+            try:
+                policy.skip_search(name,"day",{})
+                policy.record_search(name,"day",dict(answer="预报",source="高德天气",query={"dates":["2026-12-26"]}))
+                req = {"messages":[{"role":"system","content":"口播"}]}
+                policy.prepare_voice_request("day",text,req)
+                self.assertEqual("更改日期" in req["messages"][0]["content"],only)
+            finally:
+                policy.grounded_reply(turn_id="day")

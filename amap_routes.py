@@ -285,7 +285,7 @@ class Maps:
             raise Unclear("天气接口暂不可用。")
         return data
 
-    async def weather(self, place, days, now, live=False):
+    async def weather(self, place, days, now, live=False, *, need_wind=False):
         from datetime import datetime, timedelta
         district = await self.weather_get("config/district", keywords=place, subdistrict=0)
         options = {}
@@ -318,6 +318,18 @@ class Maps:
                 raise Unclear("天气现象缺失。")
             return value
 
+        def wind(row, prefix):
+            if not need_wind:
+                return ""
+            direction = row.get(prefix + "wind" if prefix else "winddirection")
+            strength = str(row.get(prefix + "power" if prefix else "windpower", "")).strip()
+            if (not isinstance(direction, str) or not re.fullmatch(r"(?:[东西南北]{1,3}风?|无持续风向|旋转不定)", direction)
+                    or not re.fullmatch(r"(?:[<>≤≥]?\d{1,2}|\d{1,2}[-~至]\d{1,2})级?", strength)):
+                raise Unclear("缺少风向或风力资料。")
+            if direction[-1] in "东西南北":
+                direction += "风"
+            return f"，{direction}{strength.removesuffix('级')}级"
+
         lines = []
         if live:
             if issued.date() != now.date() or days != [now.date().isoformat()]:
@@ -326,15 +338,15 @@ class Maps:
             if not 0 <= humidity <= 100:
                 raise Unclear("湿度无效。")
             lines.append(f"{city} {issued:%Y-%m-%d %H:%M} 实况，{condition(info['weather'])}，"
-                         f"气温{temperature(info['temperature'])}，相对湿度{humidity}%。")
+                         f"气温{temperature(info['temperature'])}，相对湿度{humidity}%{wind(info, '')}。")
         else:
             for day in days:
                 matches = [c for c in info.get("casts", []) if c.get("date") == day]
                 if len(matches) != 1:
                     raise Unclear("缺少指定日期预报。")
                 c = matches[0]
-                lines.append(f"{city} {day} 预报，白天{condition(c['dayweather'])}，{temperature(c['daytemp'])}，"
-                             f"夜间{condition(c['nightweather'])}，{temperature(c['nighttemp'])}。")
+                lines.append(f"{city} {day} 预报，白天{condition(c['dayweather'])}，{temperature(c['daytemp'])}{wind(c, 'day')}，"
+                             f"夜间{condition(c['nightweather'])}，{temperature(c['nighttemp'])}{wind(c, 'night')}。")
         return dict(city=city, adcode=code, issued=info["reporttime"], lines=lines)
 
     async def resolve(self, name, city):

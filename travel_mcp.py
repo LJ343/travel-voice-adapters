@@ -97,7 +97,7 @@ FAST_TRIP_SCHEMA = {
         "destination": {"type": "string", "minLength": 1, "description": "用户明确提供的目的地。"},
         "dep_date": {"type": "string", "format": "date", "description": "仅用户给出的出发日。未给日期先问，系统时间和日期换算示例不算用户要求。"},
         "mode": {"enum": ["flight", "rail", "both"], "description": "用户指定方式时按指定，未限定就传 both。"},
-        "single_choice": {"type": "boolean", "description": "只需选一条行程时传 true。明确要列举或比较多条时传 false。"},
+        "single_choice": {"type": "boolean", "description": "明确只要一条时传 true，明确比较或列多条传 false，普通推荐省略。"},
         "criterion": {"enum": ["balanced", "duration", "arrival", "price"], "default": "balanced",
                       "description": "一般推荐或有多个考虑因素选 balanced。仅明确最快用 duration，最早到用 arrival，省钱优先用 price。"},
         "max_price": {"type": "integer", "minimum": 1, "maximum": 10000000, "description": "明确的单人票价上限（元）。"},
@@ -566,8 +566,8 @@ async def query_fast_trip(settings, arguments, now):
             label = "飞机" if name == "search_flight" else "铁路"
             options[label] = trip_options(rows)
         guidance = ("优先选择本批有报价中最低的，缺价不能当免费。" if criterion == "price" else
-                    "综合价格、出发及到达时刻、全程耗时、换乘等待与换站便利性自主选择，不按列表顺序选。")
-        single = arguments.get("single_choice", False)
+                    "综合价格、起止时刻、在途与换乘自主选择，不按列表顺序选。站外交通和地理位置未查。")
+        single = arguments.get("single_choice")
         comparison = trip_comparison(results, deltas=not single)
         pair = {"matched_differences": trip_pairs(results)} if single and mode == "both" and all(results) else {}
         if not single and mode == "both" and all(results):
@@ -576,10 +576,12 @@ async def query_fast_trip(settings, arguments, now):
                     "仅限以上两条": comparison[-1]}
         return {"query": arguments, "returned": sum(len(v) for v in options.values() if isinstance(v, list)),
                 "answer": "标签仅在各自交通方式的本批候选内比较。每行全程参考价、总耗时含换乘，不含接驳及值机安检。"
-                          + guidance + "默认只给一条，明确要求多个才给多个。每条绑定同一行的班次、时刻、价格。不把最早到说成最快，不把某班差值套给别的班次。",
+                          + guidance + "按用户要求的数量给出行程。每条绑定同一行的班次、时刻、价格。不把最早到说成最快，不把某班差值套给别的班次。",
                 "options": options, "comparison": comparison, **({"pair":pair} if pair else {}),
-                "scope": ("仅一条。给出每段班次，按原样复制24小时制HH:MM的首发和到达时刻，分钟不得取整。保留换乘站、总时长及全程报价。理由只说自身优势。不要追加备选或主动报差值。若明确要求差值，只能逐字采用 matched_differences 中同一对班次的差值。"
-                          if single else "按要求数量。若比到达时间和价格，优先用pair中的两条，逐条照录班次、HH:MM时刻和价格，不另加备选。选其它组合只说各自实价和绝对时刻，不引用差值。")}
+                "scope": ("单方案口播。全部候选仅供内部权衡，输出只含选中的一行。第一句给选择与自身优势，第二句含各段班次、HH:MM起止、转乘地和全程报价。到报价即结束。"
+                          if single else "普通推荐先给首选。若另一条在价格、时刻、耗时或换乘上有明确优势且符合全部条件，可以简述备选。"
+                          "每条一句，只说标签优势和同一行的班次、起止时刻、换乘及全程报价。至多一条备选，报完价格即结束。站外位置、接驳和偏好没有依据，不作评价或追问。差值仅用于标注的两条。"
+                          if single is None else "按用户要求的数量列举。比较到达时间与价格优先取pair两行。收尾只说这两条的价差和早到差。除班次、站名、发到时刻、总时长、换乘、价格外没有其它事实。")}
 
     rank = (lambda entry: (entry[1], entry[1] - entry[0])) if by_arrival else (lambda entry: (entry[1] - entry[0], entry[1]))
     depart, arrive, item, tool, _, selected = min(candidates, key=rank)
@@ -640,9 +642,12 @@ async def map_with_weather(settings, client, arguments, now):
 
 async def amap_weather(client, places, days, subject, now):
     # Keep source-specific, long-range and specialised queries on the search path.
-    if "高德" not in subject and re.search("根据|按照|来自|依据|来源|官方|墨迹|彩云|和风|天气通|天气频道", subject):
+    # Day/night values do not establish a daily maximum or minimum.
+    if re.search("最高|最低|极值|温差|温度范围|气温范围", subject) and "高德" not in subject:
         return
-    if re.search("气象|天气网|郊区|空气|穿衣|风|紫外线|小时|逐时|早上|上午|下午|傍晚|"
+    if "高德" not in subject and re.search("根据|按照|来自|依据|来源|官方|墨迹|彩云|和风天气|天气通|天气频道", subject):
+        return
+    if re.search("气象|天气网|郊区|空气|穿衣|阵风|台风|风速|大风预警|紫外线|小时|逐时|早上|上午|下午|傍晚|"
                  "降水量|降雨量|概率|能见度|预警|体感|日出|日落|指数|历史|实测最高|实测最低|雷达|预报平台", subject):
         return
     if not all(0 <= (date.fromisoformat(day)-now.date()).days <= 3 for day in days):
@@ -653,7 +658,8 @@ async def amap_weather(client, places, days, subject, now):
     try:
         async with asyncio.timeout(4):
             maps = amap_routes.Maps(client)
-            results = await asyncio.gather(*(maps.weather(place, days, now, live) for place in places),
+            results = await asyncio.gather(*(maps.weather(place, days, now, live, need_wind="风" in subject)
+                                             for place in places),
                                            return_exceptions=True)
             for row in results:
                 if isinstance(row, amap_routes.Ambiguous):
@@ -666,6 +672,7 @@ async def amap_weather(client, places, days, subject, now):
     record("weather_search_result", provider="amap", verified=True, places=places, days=days,
            kind="live" if live else "forecast", results=results)
     return {"query": {"cities": places, "dates": days}, "source":"高德天气",
+            "fields": "观测时刻的实况" if live else "日间与夜间各自的温度和天气，不代表日极值。不同报告之间不可直接比较。",
             "answer": "\n".join("\n".join(r["lines"]) + f"\n来源 高德天气 更新于{r['issued']}" for r in results)}
 
 
@@ -680,6 +687,9 @@ async def query_weather(settings, client, arguments, now):
                     if src in subject), None)
     forecast = await amap_weather(client, places, days, subject, now)
     if forecast:
+        if forecast.get("source") and re.search("最高|最低|极值", subject):
+            forecast["extremes_missing"] = True
+            forecast["answer"] = "高德仅提供昼夜预报，未核实日最高、最低温度。\n" + forecast["answer"]
         return forecast
     if "高德" in subject:
         return {"unavailable": True, "answer": "高德天气未能核实要求的地区、时段或项目。"}
@@ -687,7 +697,8 @@ async def query_weather(settings, client, arguments, now):
     path=os.getenv("HERMES_TRAVEL_DEEPSEEK_NEWS_PLUGIN")
     if (path and ("气象" not in subject or required == "嘉兴市气象台") and len(places)==1 and places[0] in ("嘉兴","嘉兴市","嘉兴市区")
             and days==[(now.date()+timedelta(days=1)).isoformat()]
-            and not re.search("天气网|中央气象台|来源|郊区|空气|穿衣|湿度|风|紫外线|逐时|小时|夜间|早上|晚上|降水量|概率|能见度|预警|体感|日出|日落|根据|按照",arguments.get("subject",""))):
+            and (required or not re.search("来源|根据|按照",arguments.get("subject","")))
+            and not re.search("天气网|中央气象台|郊区|空气|穿衣|湿度|风|紫外线|逐时|小时|夜间|早上|晚上|降水量|概率|能见度|预警|体感|日出|日落", arguments.get("subject",""))):
         address="https://www.jxqx.net/weather/"
         try:
             async with asyncio.timeout(3):
@@ -702,6 +713,10 @@ async def query_weather(settings, client, arguments, now):
                     return {"query":{"cities":places,"dates":days},"answer":f"{places[0]} {days[0]}天气\n{brief}\n来源 嘉兴市气象台"}
         except Exception as exc:
             record("weather_station_fallback",reason=type(exc).__name__)
+    if required:
+        subject += f"只接受{required}发布的对应日期预报，标明发布日和原始来源。其他来源不要代替，查不到明确说未核实。"
+    if re.search("最高|最低|极值", subject):
+        subject += "逐项按最高气温X℃、最低气温Y℃提供明确的预报值和发布日。只有昼夜值或范围不能推算极值。"
     if "市区" in subject:
         subject+="只给市区气温，不采用郊区气温或最低地面温度。"
     if now.date().isoformat() in days:
@@ -709,18 +724,50 @@ async def query_weather(settings, client, arguments, now):
     request = SimpleNamespace(today=now.date(), weather_places=places, weather_days=days,
                               weather_subject=subject, weather_context=[])
     answer = await Agent(settings, Model(settings, client), None).weather_reply(request, 1024, {})
-    if required:
-        blocks = []
-        for block in answer.split("\n\n"):
-            lines = block.splitlines()
-            if any(line.startswith("来源 ") and required in line and not re.search("知识库|未核实|未找到|无法确认|非实时", line)
-                   for line in lines):
-                blocks.append(block)
-            else:
-                heading = lines[0] + "\n" if lines and lines[0].endswith("天气") else ""
-                blocks.append(heading + f"未核实到{required}的指定预报。")
-        answer = "\n\n".join(blocks)
-    return {"query": {"cities": places, "dates": days}, "answer": without_web_links(discard_stale_current_weather(answer, now.date()))}
+    answer = discard_stale_current_weather(answer, now.date())
+    result = {"query": {"cities": places, "dates": days}}
+    extremes = [term for term in ("最高", "最低") if term in subject]
+    if not extremes and "极值" in subject:
+        extremes = ["最高", "最低"]
+    if required or extremes:
+        verified = [block for block in answer.split("\n\n")
+                    if weather_evidence_matches(block, required, extremes, now.date())]
+        if not verified and required:
+            return {**result, "source_status":"unverified", "unavailable":True,
+                    "answer":f"未核实到{required}针对所问地区和日期发布的预报。"}
+        if not verified:
+            # Keep a usable short forecast separate from missing daily extrema.
+            fields = re.sub("最高|最低|极值|温差|温度范围|气温范围", "", arguments.get("subject") or "")
+            fallback = await amap_weather(client, places, days, fields, now)
+            if fallback and fallback.get("source") == "高德天气":
+                fallback["answer"] = "未核实到全天最高、最低气温，以下是分时段预报。\n" + fallback["answer"]
+                fallback["extremes_missing"] = True
+            return fallback or {**result, "unavailable":True, "answer":"本次未能核实所问日期的气温极值。"}
+        answer = "\n\n".join(verified)
+        if len(verified) < len(places)*len(days):
+            answer += "\n其余地区或日期的指定天气数据未核实。"
+    return {**result, "answer": without_web_links(answer)}
+
+
+def weather_evidence_matches(block, required, extremes, today):
+    """Check one place and date at a time. A day/night range is not a daily extreme."""
+    lines = block.splitlines()
+    if len(lines) < 3 or not lines[-1].startswith("来源 "):
+        return False
+    source = lines[-1][3:].strip()
+    if required and (not re.match(re.escape(required) + r"(?=$|[（(，,：:、\s0-9]|发布|更新|官方)", source)
+                     or re.search("转载|整理|综合|/|、|联合|及", source)):
+        return False
+    if re.search("知识库|收录|未核实|未找到|无匹配|无法确认|非实时|适用日期", source):
+        return False
+    issued = [d for _, d in dates_in(source, today)]
+    if not issued or not today-timedelta(days=1) <= max(issued) <= today:
+        return False
+    text = " ".join(lines[1:-1])
+    if re.search("未核实|无匹配|未找到|无法确认|(?:部分|其他|其它|另有|有的)(?:来源|平台|网站|机构)|来源不明|数据冲突", text):
+        return False
+    return all(re.search(term+r"(?:气温|温度|温)?(?:预计|约为|为|约|达|是|在|可达|：|:|\s)*[+−-]?\d", text)
+               for term in extremes)
 
 
 def discard_stale_current_weather(answer, today):
@@ -729,7 +776,7 @@ def discard_stale_current_weather(answer, today):
         lines = block.splitlines()
         if len(lines) >= 3 and lines[0].endswith(today.isoformat() + "天气") and lines[-1].startswith("来源 "):
             source = lines[-1]
-            if re.search(r"发布日期|发布时间|发布于|更新时间|更新于|资料日期", source):
+            if re.search(r"发布日期|发布时间|发布于|更新时间|更新于|资料日期|收录于|发布|更新", source):
                 issued = [day for _, day in dates_in(source, today)]
                 if issued and max(issued) < today - timedelta(days=1):
                     record("weather_stale_source", place_day=lines[0], source=source)
