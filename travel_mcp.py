@@ -364,6 +364,21 @@ def compare_modes(candidates, rank, by_arrival):
     return out
 
 
+def journey_difference(x, y):
+    """Bind elapsed time, arrival and quoted fare to the same two complete journeys."""
+    a, b = sorted((x, y), key=lambda r: (r[1], r[1]-r[0]))
+    def code(r):
+        return "转".join(plain(seg.get("marketingTransportNo")) for seg in r[2]["journeys"][0]["segments"])
+    earlier = int((b[1]-a[1]).total_seconds()//60)
+    saved = int(((b[1]-b[0])-(a[1]-a[0])).total_seconds()//60)
+    facts = [f"{code(a)}比{code(b)}早到{earlier}分钟" if earlier else f"{code(a)}与{code(b)}到达时刻相同",
+             f"耗时{'少' if saved > 0 else '多'}{abs(saved)}分钟" if saved else "耗时相同"]
+    if a[4] is not None and b[4] is not None:
+        gap = b[4]-a[4]
+        facts.append(f"报价{'低' if gap > 0 else '高'}{abs(gap):f}元" if gap else "报价相同")
+    return "，".join(facts)
+
+
 def trip_pairs(results):
     """Compare like with like. Keep a bounded set of pairs, never a free-floating delta."""
     if len(results) != 2 or not all(results):
@@ -378,17 +393,7 @@ def trip_pairs(results):
         x, y = (min(pool, key=key) for pool in pools)
         if (id(x), id(y)) in pairs:
             continue
-        a, b = sorted((x, y), key=lambda r: (r[1], r[1]-r[0]))
-        def code(r):
-            return "转".join(plain(seg.get("marketingTransportNo")) for seg in r[2]["journeys"][0]["segments"])
-        earlier = int((b[1]-a[1]).total_seconds()//60)
-        saved = int(((b[1]-b[0])-(a[1]-a[0])).total_seconds()//60)
-        facts = [f"{code(a)}比{code(b)}早到{earlier}分钟" if earlier else f"{code(a)}与{code(b)}到达时刻相同",
-                 f"耗时{'少' if saved > 0 else '多'}{abs(saved)}分钟" if saved else "耗时相同"]
-        if a[4] is not None and b[4] is not None:
-            gap = b[4]-a[4]
-            facts.append(f"报价{'低' if gap > 0 else '高'}{abs(gap):f}元" if gap else "报价相同")
-        pairs[id(x), id(y)] = label + "各一条，" + "，".join(facts)
+        pairs[id(x), id(y)] = label + "各一条，" + journey_difference(x, y)
     return list(pairs.values())
 
 
@@ -435,6 +440,9 @@ def trip_comparison(results, *, deltas=True):
                 delta = int(((arr-dep)-elapsed(fastest)).total_seconds()//60)
                 text += f"，比{numbers(fastest[2])}省{fastest[4]-cost:f}元" + (f"、多用{delta}分" if delta else "，耗时相同")
             summary.append(text)
+        if deltas and first is not fastest:
+            # The earliest arrival may leave much sooner yet spend longer in transit.
+            summary.append("同方式最早到与在途最短，" + journey_difference(first, fastest))
     if len(first_arrivals) == 2:
         a, b = sorted(first_arrivals, key=lambda r: (r[1], elapsed(r)))
         left, right = ("飞机", "铁路") if a[3] == "search_flight" else ("铁路", "飞机")
@@ -580,7 +588,7 @@ async def query_fast_trip(settings, arguments, now):
                 "options": options, "comparison": comparison, **({"pair":pair} if pair else {}),
                 "scope": ("单方案口播。全部候选仅供内部权衡，输出只含选中的一行。第一句给选择与自身优势，第二句含各段班次、HH:MM起止、转乘地和全程报价。到报价即结束。"
                           if single else "普通推荐先给首选。若另一条在价格、时刻、耗时或换乘上有明确优势且符合全部条件，可以简述备选。"
-                          "每条一句，只说标签优势和同一行的班次、起止时刻、换乘及全程报价。至多一条备选，报完价格即结束。站外位置、接驳和偏好没有依据，不作评价或追问。差值仅用于标注的两条。"
+                          "每条一句，只说标签优势和同一行的班次、起止时刻、换乘及全程报价。至多一条备选，报完价格即结束。站外位置、接驳和偏好没有依据，不作评价或追问。差值只照录同一对班次的精确分钟数；无对应差值时只报各自绝对值。"
                           if single is None else "按用户要求的数量列举。比较到达时间与价格优先取pair两行。收尾只说这两条的价差和早到差。除班次、站名、发到时刻、总时长、换乘、价格外没有其它事实。")}
 
     rank = (lambda entry: (entry[1], entry[1] - entry[0])) if by_arrival else (lambda entry: (entry[1] - entry[0], entry[1]))

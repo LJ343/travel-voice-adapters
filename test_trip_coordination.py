@@ -348,7 +348,8 @@ class TripRecommendations(unittest.IsolatedAsyncioTestCase):
                                    item("XY1002", "08:30", "10:45", 400),
                                    item("XY1003", "07:30", "10:45", 300)])
         summary = result["comparison"]
-        self.assertEqual(len(summary), 3)
+        self.assertEqual(len(summary), 4)
+        self.assertIn("XY1002比XY1001早到225分钟，耗时多15分钟，报价低500元", summary[3])
         self.assertIn("XY1002", summary[0])
         self.assertIn("省500元、多用15分", summary[0])
         self.assertIn("最低报价 XY1003", summary[2])
@@ -510,3 +511,16 @@ class TripRecommendations(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual("更改日期" in req["messages"][0]["content"],only)
             finally:
                 policy.grounded_reply(turn_id="day")
+
+    async def test_same_mode_earlier_can_take_longer(self):
+        from test_voice_rules import item
+        rows = [dict(item("G111","07:10","10:32"),price=400),
+                dict(item("G222","12:15","15:16"),price=400)]
+        result = await self.query([], rows, mode="rail")
+        self.assertIn("G111比G222早到284分钟，耗时多21分钟，报价相同",str(result["comparison"]))
+        result = await self.query([], rows[:1], mode="rail")
+        self.assertNotIn("同方式",str(result["comparison"]))
+        rows[1]["price"] = None
+        result = await self.query([], rows, mode="rail")
+        self.assertIn("耗时多21分钟",result["comparison"][-1])
+        self.assertNotIn("报价",result["comparison"][-1])
