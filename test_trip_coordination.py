@@ -220,3 +220,123 @@ class CandidateEvidence(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(cli.call_args.args[0].tool_timeout, expected)
                 self.assertEqual(settings.tool_timeout, configured)
                 cli.return_value.call.assert_awaited_once()
+
+
+class TripRecommendations(unittest.IsolatedAsyncioTestCase):
+    async def query(self, flights, trains=(), **kwargs):
+        from types import SimpleNamespace
+        from test_voice_rules import NOW
+
+        self.requests = {}
+
+        async def lookup(client, name, params, now, high_speed):
+            self.requests[name] = (params, high_speed)
+            rows = flights if name == "search_flight" else trains
+            if rows is None:
+                raise travel.ToolFailure("unavailable")
+            return {"status": 0, "data": {"itemList": rows}}
+
+        args = dict(origin="上海", destination="西安", dep_date="2026-12-22", **kwargs)
+        with patch.object(travel, "search_transport", lookup), patch.object(travel, "replace", return_value=None):
+            return await travel.query_fast_trip(SimpleNamespace(tool_timeout=20), args, NOW)
+
+    async def test_no_implicit_speed_winner(self):
+        from test_voice_rules import item
+        flights = [item("XY1001", "12:30", "14:30", 900), item("XY1002", "08:30", "10:45", 400, marketingTransportName="示例航司"),
+                   item("XY1003", "09:30", "12:00", None)]
+        result = await self.query(flights)
+        self.assertEqual(result["returned"], 3)
+        self.assertNotIn("best_by_mode", result)
+        rows = result["options"]["飞机"]
+        self.assertIn("最低价/最早到", rows[0])
+        self.assertIn("400元 135分 XY1002 示例航司 经济舱", rows[0])
+        self.assertIn("T2 08:30", rows[0])
+        self.assertIn("价格未知", rows[1])
+        self.assertIn("最短", rows[2])
+        self.assertEqual(len(self.requests), 2)
+        for criterion, number in (("duration", "XY1001"), ("arrival", "XY1002")):
+            result = await self.query(flights, criterion=criterion)
+            self.assertIn(number, result["answer"])
+
+    async def test_price_and_minute_limits(self):
+        from test_voice_rules import item
+        result = await self.query([item("XY1001", "07:15", "09:20", 400),
+                                   item("XY1002", "07:14", "09:19", 200),
+                                   item("XY1003", "07:17", "09:21", 250),
+                                   item("XY1004", price=None), item("XY1005", "07:15", price=401),
+                                   item("XY1006", "07:15", arrDateTime="2026-12-23 09:00")],
+                                  mode="flight", criterion="price", max_price=400,
+                                  depart_after="07:15", arrive_by="09:20")
+        self.assertEqual(result["returned"], 1)
+        self.assertIn("XY1001", result["options"]["飞机"][0])
+        self.assertEqual(self.requests["search_flight"][0]["sort_type"], 3)
+        self.assertEqual(len(self.requests), 1)
+
+    async def test_transfer_days_and_stations(self):
+        from test_voice_rules import item
+        route = item("XY1010", "20:00", "22:10", 600, arrStationName="甲机场")
+        onward = item("XY1011", depDateTime="2026-12-23 00:05", arrDateTime="2026-12-23 02:15",
+                      depStationName="乙机场")["journeys"][0]["segments"][0]
+        route["journeys"][0]["segments"].append(onward)
+        row = (await self.query([route]))["options"]["飞机"][0]
+        for fact in ("600元 375分", "换乘115分", "甲机场", "乙机场", "12-23 02:15", "XY1011"):
+            self.assertIn(fact, row)
+        self.assertEqual((await self.query([route, item(stopInfos=[{}])], direct_only=True))["returned"], 0)
+        onward["depDateTime"] = "2026-12-22 21:00"
+        self.assertEqual((await self.query([route]))["returned"], 0)
+
+    async def test_restricted_rail_and_missing_provider(self):
+        from test_voice_rules import item
+        trains = [dict(item(n), price=300) for n in ("G101", "D102")]
+        result = await self.query(None, trains, high_speed_only=True)
+        self.assertEqual(result["returned"], 1)
+        self.assertIn("G101", result["options"]["铁路"][0])
+        self.assertIn("未完成", result["options"]["飞机"])
+        self.assertTrue(self.requests["search_train"][1])
+        self.assertFalse(self.requests["search_flight"][1])
+        self.assertIn("未完成", (await self.query(None))["answer"])
+
+    def test_preference_is_not_assumed(self):
+        text = "高铁和飞机都可以，从长沙去北京，帮我推荐一个方案"
+        self.assertIsNone(policy.fast_trip_policy(text, []))
+        try:
+            context = policy.read_turn("no-day", text)
+            self.assertIn("日期", context["context"])
+        finally:
+            policy.grounded_reply(turn_id="no-day")
+
+    def test_rail_constraint_in_combined_lookup(self):
+        try:
+            for text, expected in [("明天飞机或高铁，给个建议", True), ("明天火车飞机都行", False),
+                                   ("明天高铁动车都能坐", False), ("不坐高铁，明天去杭州", False)]:
+                policy.read_turn("mode", text)
+                decision = policy.skip_search(policy.FAST_TRIP_TOOL, "mode", {"mode": "both"}) or {}
+                self.assertEqual(bool(decision.get("args", {}).get("high_speed_only")), expected)
+        finally:
+            policy.grounded_reply(turn_id="mode")
+
+    async def test_comparison_keeps_earliest_and_shortest_separate(self):
+        from test_voice_rules import item
+        result = await self.query([item("XY1001", "12:30", "14:30", 900),
+                                   item("XY1002", "08:30", "10:45", 400),
+                                   item("XY1003", "07:30", "10:45", 300)])
+        summary = result["comparison"]
+        self.assertEqual(len(summary), 3)
+        self.assertIn("XY1002", summary[0])
+        self.assertIn("省500元、多用15分", summary[0])
+        self.assertIn("最低报价 XY1003", summary[2])
+        self.assertEqual(result["returned"], 3)
+
+    async def test_cross_mode_deltas_use_matching_trips(self):
+        from test_voice_rules import item
+        flights = [item("XY1001", "07:00", "09:00", 900), item("XY1002", "10:30", "12:00", 200)]
+        trains = [dict(item("G101", "06:00", "08:30"), price=450)]
+        result = await self.query(flights, trains)
+        summary = result["comparison"][-1]
+        self.assertIn("G101与XY1001", summary)
+        self.assertNotIn("XY1002", summary)
+        self.assertIn("铁路比飞机早到30分", summary)
+        self.assertIn("铁路耗时多30分", summary)
+        self.assertIn("铁路比飞机便宜450元", summary)
+        result = await self.query(flights, [dict(trains[0], price=None)])
+        self.assertNotIn("元", result["comparison"][-1])

@@ -1,18 +1,20 @@
 # Merge into a clean, dedicated Hermes profile. Replace example.org first.
 model:
-  default: qwen3.8-flash
+  default: qwen4-max
   provider: custom:flyai-qwen
   base_url: https://model.example.org/v1
+agent:
+  reasoning_effort: low
 providers:
   flyai-qwen:
     api: https://model.example.org/v1
-    default_model: qwen3.8-flash
+    default_model: qwen4-max
     key_env: HERMES_CUSTOM_FLYAI_QWEN_API_KEY
     transport: chat_completions
     discover_models: false
-    extra_body: {enable_thinking: false, reasoning_effort: none}
+    extra_body: {enable_thinking: true, reasoning_effort: low}
 model_overrides:
-  qwen3.8-flash: {supports_reasoning: false}
+  qwen4-max: {supports_reasoning: true}
 platform_toolsets:
   api_server: [skills, mcp-flyai, robot-platform, web]
   cli: [hermes-cli, robot-platform, web]

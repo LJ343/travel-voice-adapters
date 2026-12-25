@@ -300,6 +300,11 @@ def prepare_voice_request(turn_id, text, payload):
         instruction = ("\n本次已结束检索。现在只输出最终口播，不再调用工具，不提检索过程或额度。"
                        "根据本轮材料逐项回答，未知部分只说明无法核实，不推测；不要改动城市、日期或班次。"
                        "按用户要求的字段和数量作答。只问实际动态时，无明确同日同班的实绩就说未核实。新闻遵守日期和来源，只有报道日就说报道日。")
+        if "recommend_fast_trip" in names:
+            instruction += (" 先读comparison核对每种方式的报价、最快和最早到达，三者可能不同。先满足硬条件和明确偏好。"
+                            "综合推荐时优先考虑同时省钱、较早到、耗时短且换乘方便的方案；为省少量时间多花很多钱要有理由。"
+                            "仅要推荐时先用短句说一个方案，再给该行程班次、24小时制起止时刻、转乘地、全程参考价和关键取舍。"
+                            "差价、耗时差只用于对应的两条行程，换班次必须重算，不确定就不报差值。两三句说完，不列备选，不追问。查不到仅限本批。航司和席别只按同一班次标注，没标就省略。不编造报价、准点率或接驳时长。")
         if "search_flight" in names:
             instruction += (" 先用一个短句给结论，按用户指定字段和数量优先。泛问省内有哪些航班先概括到达城市，"
                             "普通单程概览通常只说两三句，按需点出最低价和最快的区别，不逐段照念，不追加推介。"
@@ -350,6 +355,10 @@ def read_turn(turn_id="", user_message=None, conversation_history=(), **_):
             and not FAST_DATE.search(previous[-1]) and not TRIP_DATE.search(previous[-1])
             and not re.search("近期|随便|不限|哪天|本月|下月|周末|假期|星期|周|号", previous[-1])):
         return {"context": "这是对上一轮行程的交通方式选择。检查本次行程用户是否已给出出发日期，若没有先只问日期，暂不搜索。"}
+    if (not reply and not previous and flight and train and not FAST_REQUEST.search(latest)
+            and not FAST_DATE.search(latest) and not TRIP_DATE.search(latest)
+            and not re.search("近期|随便|不限|哪天|本月|下月|周末|假期|星期|周|号",latest)):
+        return {"context": "核对用户是否提供了出发日。若要推荐具体班次但缺日期，只问哪天走，勿自行选日。一般知识比较可直接回答。"}
     if reply:
         policy = TurnReply(reply)
         context = f"这一轮只需简短回答：{reply}"
@@ -406,7 +415,7 @@ def read_turn(turn_id="", user_message=None, conversation_history=(), **_):
 
 def travel_fields(name,text):
     changes={}
-    if name=="mcp__flyai__search_train" and "高铁" in text and not re.search("动车|不限|或火车|高铁和普速",text):
+    if name=="mcp__flyai__search_train" and "高铁" in text and not re.search("动车|不限|或火车|高铁和普速|不坐高铁|不要高铁|不考虑高铁|普快|普通列车",text):
         changes["high_speed_only"]=True
     if name=="mcp__flyai__search_flight":
         codes=re.findall(r"(?<![A-Z0-9])(?:[A-Z][A-Z0-9]|[0-9][A-Z])\d{3,4}[A-Z]?(?![A-Z0-9])",text.upper())
@@ -495,6 +504,9 @@ def skip_search(tool_name="", turn_id="", args=None, **_):
                     fields["subject"]=fields.get("subject",str((args or {}).get("subject") or "天气"))[:242]+"，用一句话说天气和最高最低气温。"
             if fields:
                 return {"action":"modify","args":fields}
+        if tool_name == FAST_TRIP_TOOL and (args or {}).get("mode") != "flight":
+            if travel_fields("mcp__flyai__search_train", latest).get("high_speed_only"):
+                return {"action": "modify", "args": {"high_speed_only": True}}
         if tool_name in {"mcp__flyai__search_flight","mcp__flyai__search_train"}:
             if not any(k.startswith("back_date") or k=="dep_date_start" for k in (args or {})):
                 fields=travel_fields(tool_name,latest)

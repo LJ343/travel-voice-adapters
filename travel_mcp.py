@@ -35,7 +35,7 @@ from app.config import Settings
 from app.contracts import DEFAULT_DEPARTURE_CITY, DEFAULT_FLIGHT_ORIGIN, canonical_place, dates_in
 from app.grounding import airport_facts, verified_data_center_route, verified_station_shuttle
 from app.results import (departure_time, plain, records, render_item, render_results, scheduled_time,
-                         source_items, transport_speed_summary, url, without_web_links)
+                         source_items, station, transport_speed_summary, url, without_web_links)
 from app.tools import FlyAI, REGISTRY, ToolFailure
 from app.tracing import Trace, current_trace, record
 import voice_rules as rules
@@ -95,13 +95,17 @@ FAST_TRIP_SCHEMA = {
     "type": "object", "properties": {
         "origin": {"type": "string", "minLength": 1, "description": "使用用户明确指定的起点，未指定时按嘉兴出发。"},
         "destination": {"type": "string", "minLength": 1, "description": "用户明确提供的目的地。"},
-        "dep_date": {"type": "string", "format": "date", "description": "明确的同一个北京时间出发日期，不能省略或猜测。"},
+        "dep_date": {"type": "string", "format": "date", "description": "仅用户给出的出发日。未给日期先问，系统时间和日期换算示例不算用户要求。"},
         "mode": {"enum": ["flight", "rail", "both"], "description": "用户指定方式时按指定，未限定就传 both。"},
-        "criterion": {"enum": ["duration", "arrival"], "description": "按在途耗时推荐用 duration；要最早到或现在出发用 arrival。"},
+        "criterion": {"enum": ["balanced", "duration", "arrival", "price"], "default": "balanced",
+                      "description": "一般推荐或有多个考虑因素选 balanced。仅明确最快用 duration，最早到用 arrival，省钱优先用 price。"},
+        "max_price": {"type": "integer", "minimum": 1, "maximum": 10000000, "description": "明确的单人票价上限（元）。"},
+        "depart_after": {"type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$", "description": "出发日最早可出发时间 HH:MM。"},
+        "arrive_by": {"type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$", "description": "明确要求出发当天最迟到达时间 HH:MM。"},
         "direct_only": {"type": "boolean", "description": "用户明确只接受直达时为 true。"},
-        "high_speed_only": {"type": "boolean", "description": "用户限定只看高铁时为 true。"},
+        "high_speed_only": {"type": "boolean", "description": "用户指定高铁（含高铁或飞机）时为 true，仅约束铁路部分为G字头。"},
     },
-    "required": ["destination", "dep_date"], "additionalProperties": False,
+    "required": ["origin", "destination", "dep_date"], "additionalProperties": False,
 }
 
 
@@ -147,7 +151,7 @@ def exported_tools():
                             inputSchema=AIRPORT_SCHEMA))
     items.append(types.Tool(name=COMPANY_PROFILE, description="读出德创数字或中航信云数据有限公司的公司介绍原文。",
                             inputSchema=COMPANY_SCHEMA))
-    items.append(types.Tool(name=FAST_TRIP, description="同一天并行查航班与火车，返回两种方式各自最优行程和差值，按耗时或最早到达推荐。用户限定方式时只查该方式。",
+    items.append(types.Tool(name=FAST_TRIP, description="城际出行推荐首选。一次并行查同日飞机和火车或只查指定方式。默认 balanced 返回含价格、时刻、换乘的候选，由你综合推荐。",
                             inputSchema=FAST_TRIP_SCHEMA))
     items.append(types.Tool(name="calculate",description="精确计算四则运算或分摊，提交纯数字算式，支持小数和括号。",inputSchema={
         "type":"object","properties":{"expression":{"type":"string","maxLength":128}},
@@ -342,12 +346,112 @@ def compare_modes(candidates, rank, by_arrival):
     return out
 
 
+def trip_comparison(results):
+    """Compare observable trade-offs. The model decides how much each matters."""
+    summary = []
+    first_arrivals = []
+
+    def numbers(item):
+        segments = records(records(item.get("journeys"))[0].get("segments"))
+        return "转".join(plain(s.get("marketingTransportNo")) for s in segments)
+
+    def elapsed(row):
+        return row[1] - row[0]
+
+    for rows in results:
+        if not rows:
+            continue
+
+        priced = [r for r in rows if r[4] is not None]
+        fastest = min(rows, key=lambda r: (elapsed(r), r[1]))
+        first = min(rows, key=lambda r: (r[1], elapsed(r)))
+        first_arrivals.append(first)
+        examples = [(first, "最早到中耗时最短"), (fastest, "在途最短")]
+        if priced:
+            examples.append((min(priced, key=lambda r: (r[4], elapsed(r), r[1])), "最低报价"))
+        grouped = {}
+        for row, tag in examples:
+            grouped.setdefault(id(row), (row, []))[1].append(tag)
+        for (dep, arr, item, tool, cost, _), tags in grouped.values():
+            kind = "飞机" if tool == "search_flight" else "铁路"
+            codes = numbers(item)
+            fare = f"{cost:f}元" if cost is not None else "价格未知"
+            end = arr.strftime("%H:%M" if dep.date() == arr.date() else "%m-%d %H:%M")
+            text = f"{kind}{'/'.join(tags)} {codes} {dep:%H:%M}到{end} {int((arr-dep).total_seconds()//60)}分 {fare}"
+            if cost is not None and fastest[4] is not None and cost < fastest[4]:
+                delta = int(((arr-dep)-elapsed(fastest)).total_seconds()//60)
+                text += f"，比该方式在途最短方案省{fastest[4]-cost:f}元、多用{delta}分"
+            summary.append(text)
+    if len(first_arrivals) == 2:
+        a, b = sorted(first_arrivals, key=lambda r: (r[1], elapsed(r)))
+        left, right = ("飞机", "铁路") if a[3] == "search_flight" else ("铁路", "飞机")
+        diff = int((b[1]-a[1]).total_seconds()//60)
+        duration = int((elapsed(b)-elapsed(a)).total_seconds()//60)
+        fact = f"各自最早到达方案对比：{left}比{right}早到{diff}分" if diff else f"{left}与{right}最早到达时刻相同"
+        fact += f"，{left}耗时{'少' if duration >= 0 else '多'}{abs(duration)}分"
+        if a[4] is not None and b[4] is not None:
+            delta = b[4]-a[4]
+            fact += f"，{left}比{right}{'便宜' if delta >= 0 else '贵'}{abs(delta):f}元"
+        summary.append(f"仅限{numbers(a[2])}与{numbers(b[2])}这两条行程，" + fact)
+    return summary
+
+
+def trip_options(rows):
+    """Expose extrema without assigning a preference score or discarding alternatives."""
+    if not rows:
+        return "查询未完成" if rows is None else "本次没有符合条件的候选"
+    lowest = min((r[4] for r in rows if r[4] is not None), default=None)
+    shortest = min(r[1]-r[0] for r in rows)
+    earliest = min(r[1] for r in rows)
+    options = {}
+    for dep, arr, _, _, fare, option in sorted(rows, key=lambda r: (r[0], r[1])):
+        tags = []
+        if fare is not None and fare == lowest:
+            tags.append("最低价")
+        if arr-dep == shortest:
+            tags.append("最短")
+        if arr == earliest:
+            tags.append("最早到")
+        options[option] = option + (" " + "/".join(tags) if tags else "")
+    return list(options.values())
+
+
+def trip_option(dep, arr, cost, segments, flight):
+    """One complete itinerary per row. Never combine fares or times across results."""
+    def clock(t):
+        return t.strftime("%H:%M" if t.date() == dep.date() else "%m-%d %H:%M")
+
+    parts = []
+    previous = None
+    for seg in segments:
+        start = scheduled_time(seg.get("depDateTime"), SHANGHAI)
+        end = scheduled_time(seg.get("arrDateTime"), SHANGHAI)
+        if not start or not end or end <= start or (previous and start <= previous):
+            return None
+        if previous:
+            parts.append(f"换乘{int((start-previous).total_seconds()//60)}分")
+        number = plain(seg.get("marketingTransportNo"))
+        stop = "经停" if flight and seg.get("stopInfos") else ""
+        carrier = plain(seg.get("marketingTransportName")) if flight else ""
+        detail = " ".join(filter(None, (carrier, plain(seg.get("seatClassName")))))
+        parts.append(f"{number}{stop} {detail} {station(seg, 'dep', with_terminal=True)} {clock(start)}→"
+                     f"{station(seg, 'arr', with_terminal=True)} {clock(end)}")
+        previous = end
+    fare = f"{cost:f}元" if cost is not None else "价格未知"
+    minutes = int((arr-dep).total_seconds()//60)
+    return f"{fare} {minutes}分 " + " / ".join(parts)
+
+
 async def query_fast_trip(settings, arguments, now):
     date_text = arguments["dep_date"]
     if date.fromisoformat(date_text) < now.date():
         return {"query": arguments, "returned": 0, "answer": "这个出发日期已经过去了。您打算哪天出发？"}
     mode = arguments.get("mode", "both")
-    by_arrival = arguments.get("criterion") == "arrival"
+    criterion = arguments.get("criterion", "balanced")
+    by_arrival = criterion == "arrival"
+    sort_type = {"arrival": 6, "price": 3}.get(criterion, 4)
+    earliest = arguments.get("depart_after")
+    deadline = arguments.get("arrive_by")
     direct_only = arguments.get("direct_only", False)
     choices = {"flight": ("search_flight",), "rail": ("search_train",),
                "both": ("search_flight", "search_train")}[mode]
@@ -357,31 +461,59 @@ async def query_fast_trip(settings, arguments, now):
         flight = tool == "search_flight"
         origin = arguments.get("origin") or (DEFAULT_FLIGHT_ORIGIN if flight else DEFAULT_DEPARTURE_CITY)
         params = {"origin": canonical_place(origin, flight), "destination": canonical_place(arguments["destination"], flight),
-                  "dep_date": date_text, "sort_type": 6 if by_arrival else 4}
+                  "dep_date": date_text, "sort_type": sort_type}
+        if "max_price" in arguments:
+            params["max_price"] = arguments["max_price"]
+        if earliest:
+            params["dep_hour_start"] = int(earliest[:2])
+        if deadline:
+            params["arr_hour_end"] = int(deadline[:2])
         if direct_only:
             params["journey_type"] = 1
         if date_text == now.date().isoformat():
-            params["dep_hour_start"] = now.hour
+            params["dep_hour_start"] = max(now.hour, params.get("dep_hour_start", 0))
+        high_speed = not flight and arguments.get("high_speed_only", False)
         try:
-            result = await search_transport(flyai,tool,params,now,arguments.get("high_speed_only",False))
+            result = await search_transport(flyai, tool, params, now, high_speed)
         except (ToolFailure, OSError) as exc:
             record("fast_trip_search", tool=tool, arguments=params, error=str(exc), comparable=0)
-            return []
-        candidates = [(dep,arr,item) for dep,arr,_,item,_ in rules.rows_for(tool,source_items(result),params,"",now)
-                      if arr>dep>now]
-        if tool == "search_train" and arguments.get("high_speed_only"):
-            candidates = [entry for entry in candidates if all(
-                str(segment.get("marketingTransportNo") or "").upper().startswith("G")
-                for segment in records(records(entry[2].get("journeys"))[0].get("segments"))
-            )]
+            return None
+        filters = dict(params, high_speed_only=high_speed)
+        candidates = []
+        for dep, arr, cost, item, segments in rules.rows_for(tool, source_items(result), filters, "", now):
+            if not arr > dep > now or (earliest and dep.strftime("%H:%M") < earliest):
+                continue
+            if deadline and (arr.date() != dep.date() or arr.strftime("%H:%M") > deadline):
+                continue
+            if direct_only and flight and segments[0].get("stopInfos"):
+                continue
+            option = trip_option(dep, arr, cost, segments, flight)
+            if option:
+                candidates.append((dep, arr, item, tool, cost, option))
         record("fast_trip_search", tool=tool, arguments=params, comparable=len(candidates))
-        return [(depart, arrive, item, tool) for depart, arrive, item in candidates]
+        return candidates
 
-    candidates = [candidate for result in await asyncio.gather(*(search(tool) for tool in choices)) for candidate in result]
+    results = await asyncio.gather(*(search(tool) for tool in choices))
+    candidates = [c for rows in results for c in (rows or [])]
     if not candidates:
-        return {"query": arguments, "returned": 0, "answer": "这次没有查到符合条件且尚未出发的方案。"}
+        message = "这次没有查到符合条件且尚未出发的方案。"
+        if None in results:
+            message = "部分查询未完成，暂时无法确认符合条件的方案。"
+        return {"query": arguments, "returned": 0, "answer": message}
+    if criterion in ("balanced", "price"):
+        options = {}
+        for name, rows in zip(choices, results):
+            label = "飞机" if name == "search_flight" else "铁路"
+            options[label] = trip_options(rows)
+        guidance = ("优先选择本批有报价中最低的，缺价不能当免费。" if criterion == "price" else
+                    "综合价格、出发及到达时刻、全程耗时、换乘等待与换站便利性自主选择，不按列表顺序选。")
+        return {"query": arguments, "returned": sum(len(v) for v in options.values() if isinstance(v, list)),
+                "answer": "标签仅在各自交通方式的本批候选内比较。每行全程参考价、总耗时含换乘，不含接驳及值机安检。"
+                          + guidance + "遵守用户限制，推荐一条并简述取舍。只比较本批，勿推断余票或保证能衔接。",
+                "options": options, "comparison": trip_comparison(results)}
+
     rank = (lambda entry: (entry[1], entry[1] - entry[0])) if by_arrival else (lambda entry: (entry[1] - entry[0], entry[1]))
-    depart, arrive, item, tool = min(candidates, key=rank)
+    depart, arrive, item, tool, _, selected = min(candidates, key=rank)
     metric = "最早到达" if by_arrival else "在途时间最短"
     minutes = round((arrive - depart).total_seconds() / 60)
     hours, remainder = divmod(minutes, 60)
@@ -400,9 +532,10 @@ async def query_fast_trip(settings, arguments, now):
             f"{arrive.month}月{arrive.day}日" if arrive.date()!=depart.date() else "")+f"{arrive:%H:%M}抵达{plain(seg.get('arrStationName'))}。"
     else:
         answer = "\n\n".join([lead, render_item(tool, item, 1), access])
-    response = {"query": arguments, "returned": 1, "answer": without_web_links(answer)}
+    response = {"query": arguments, "returned": 1, "answer": without_web_links(answer),
+                "selected": selected}
     if mode == "both":
-        response.update(compare_modes(candidates,rank,by_arrival))
+        response.update(compare_modes([c[:4] for c in candidates],rank,by_arrival))
     return response
 
 
