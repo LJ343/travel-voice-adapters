@@ -114,6 +114,17 @@ class Coordination(unittest.IsolatedAsyncioTestCase):
         self.assertIn("最早到达：3月1日 AB1001",text)
         self.assertIn("最低价：3月1日 AB1003",text)
 
+    def test_mixed_flight_overview_preserves_direct_and_transfer_times(self):
+        from test_voice_rules import item, NOW
+        direct = item("XY1000","18:10","21:30",700)
+        early = item("XY2001","08:00","09:00",900)
+        early["journeys"][0]["segments"].extend(item("XY2002","10:00","11:00")["journeys"][0]["segments"])
+        cheap = item("XY3001","15:00","16:00",250,marketingTransportName="示例航司")
+        cheap["journeys"][0]["segments"].extend(item("XY3002","21:55","23:05")["journeys"][0]["segments"])
+        text = rules.transport_reply("search_flight","有哪些航班",{},[early,direct,item(price=800,dep="18:00",arr="22:00"),cheap],NOW)
+        for token in ("XY1000","XY2001","XY2002","XY3001 示例航司","XY3002","21:55","250元"):
+            self.assertIn(token,text)
+
     def test_only_requested_fields(self):
         for q,expected in [("明天从甲机场到乙机场只说航班号和时间", "AA1234，08:00起飞。"),
                            ("明天查天气，航班只说航班号和时间", None)]:
@@ -157,6 +168,22 @@ class CandidateEvidence(unittest.IsolatedAsyncioTestCase):
         with patch.object(travel, "search_transport", AsyncMock(return_value=raw)), \
              patch.object(travel, "replace", return_value=None):
             return await travel.query_travel(SimpleNamespace(tool_timeout=12), "search_flight", args, NOW)
+
+    async def test_overview_does_not_force_departure_order(self):
+        from test_voice_rules import item
+        for question, expected in [("有哪些航班", None), ("有哪些最早出发的航班", 6),
+                                   ("有哪些航班按起飞时间排序", 6)]:
+            result = await self.search(question, [item()], sort_type=6)
+            self.assertEqual(result["query"].get("sort_type"), expected)
+
+    async def test_hotel_access_mode_is_explicit_or_nearby(self):
+        raw = {"data":{"itemList":[dict(name="北门酒店",price="¥80",latitude=30,longitude=120)]}}
+        for question, expected in [("东站附近推荐一家酒店怎么走", "walking"),
+                                   ("东站附近推荐一家酒店坐公交怎么走", "transit"),
+                                   ("东站附近推荐一家酒店我不方便步行", "transit")]:
+            with patch.object(maps, "query", AsyncMock(return_value=dict(answer="路线",api_calls=[],elapsed_ms=1))) as call:
+                await travel.product_result("search_hotel", question, {"dest_name":"甲市"}, raw, "transit", "东站", object())
+                self.assertEqual(call.await_args.args[1]["mode"], expected)
 
     async def test_full_pool_before_speech(self):
         from test_voice_rules import item
@@ -340,3 +367,80 @@ class TripRecommendations(unittest.IsolatedAsyncioTestCase):
         self.assertIn("铁路比飞机便宜450元", summary)
         result = await self.query(flights, [dict(trains[0], price=None)])
         self.assertNotIn("元", result["comparison"][-1])
+
+    async def test_single_choice_preserves_rows_without_unrelated_deltas(self):
+        from test_voice_rules import item
+        result = await self.query([item("XY1001","10:15","12:00",700), item("XY1002","11:00","13:10",250)],
+                                  [dict(item("G101","07:00","12:00"),price=530)], single_choice=True)
+        self.assertEqual(result["returned"], 3)
+        self.assertIn("最低报价 XY1002", str(result["comparison"]))
+        self.assertNotIn("早到0分", str(result["comparison"]))
+        self.assertNotIn("便宜", str(result["comparison"]))
+        self.assertIn("250元 130分 XY1002", str(result["options"]))
+        self.assertNotIn("single_choice", self.requests["search_train"][0])
+
+    async def test_tie_is_not_a_saving(self):
+        from test_voice_rules import item
+        result = await self.query([item("XY1001","10:15","12:00",700)],
+                                  [dict(item("G101","10:15","12:00"),price=700)])
+        self.assertIn("耗时相同，报价相同", result["comparison"][-1])
+
+    def test_only_departures_includes_every_connection(self):
+        from test_voice_rules import item, NOW
+        row = item("G123", "06:00", "08:00")
+        row["journeys"][0]["segments"].extend(item("G456","08:50","10:00")["journeys"][0]["segments"])
+        result = rules.transport_reply("search_train", "最早一班只说车次和发车时间", {"destination":"西安"}, [row], NOW)
+        self.assertEqual(result, "G123，06:00发车，转G456，08:50发车。")
+
+    def test_mixed_question_does_not_stop_on_ambiguous_place(self):
+        for user, stop in [("打车多久", True), ("打车多久，天气如何", False)]:
+            name = "mcp__flyai__map_query"
+            policy.read_turn("mixed-route", user)
+            try:
+                policy.skip_search(name, "mixed-route", {})
+                policy.record_search(name, "mixed-route", {"clarify_location":True,"answer":"请确认地点"})
+                payload = {"tools":[name]}
+                policy.prepare_voice_request("mixed-route", user, payload)
+                self.assertEqual("tools" not in payload, stop)
+            finally:
+                policy.grounded_reply(turn_id="mixed-route")
+
+    async def test_comparison_pair_keeps_full_rows(self):
+        from test_voice_rules import item
+        result = await self.query([item("XY1001", "07:00", "09:00", 900), item("XY1002", "10:30", "12:00", 200)],
+                                  [dict(item("G101","06:00","08:30"),price=450)], single_choice=False)
+        pair = result["pair"]
+        self.assertIn("900元 120分 XY1001", str(pair))
+        self.assertNotIn("XY1002", str(pair))
+        self.assertIn("早到30分", pair["仅限以上两条"])
+        self.assertIn("便宜450元", pair["仅限以上两条"])
+
+    def test_combined_weather_preserves_source(self):
+        policy.read_turn("source", "打车多久，中央气象台预报天气如何")
+        try:
+            fields = policy.skip_search("mcp__flyai__map_query", "source", {"weather":{"cities":["甲"]}})
+            self.assertIn("中央气象台", fields["args"]["weather"]["subject"])
+        finally:
+            policy.grounded_reply(turn_id="source")
+
+    def test_each_flight_leg_keeps_its_own_carrier(self):
+        from test_voice_rules import item, NOW
+        row = item("XY1122", "07:00", "09:00", marketingTransportName="示例甲")
+        row["journeys"][0]["segments"].extend(item("ZZ1234","10:50","12:00",
+                                                   marketingTransportName="示例乙")["journeys"][0]["segments"])
+        evidence = rules.flight_evidence(list(rules.rows_for("search_flight", [row], {}, "", NOW)))
+        self.assertIn("XY1122 示例甲", evidence["核对用行程"][0])
+        self.assertIn("ZZ1234 示例乙", evidence["核对用行程"][0])
+        self.assertIn("未确认联程", evidence["证据范围"])
+
+    async def test_paired_deltas_for_different_rankings(self):
+        from test_voice_rules import item
+        flights = [item("XY1001","06:00","09:00",500), item("XY1002","09:00","11:00",200)]
+        trains = [dict(item("G101","06:30","10:00"),price=530),
+                  dict(item("G102","14:00","17:00"),price=420)]
+        result = await self.query(flights, trains, single_choice=True)
+        first, fast = result["pair"]["matched_differences"]
+        self.assertIn("XY1001比G101早到60分钟，耗时少30分钟，报价低30元", first)
+        self.assertIn("XY1002比G102早到360分钟，耗时少60分钟，报价低220元", fast)
+        result = await self.query(flights, [dict(trains[0],price=None)], single_choice=True)
+        self.assertNotIn("报价", str(result["pair"]["matched_differences"]))

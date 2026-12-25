@@ -286,6 +286,10 @@ def prepare_voice_request(turn_id, text, payload):
             final = True
         if b.get("ok") and not b.get("partial") and ready_for_speech(names, text, b.get("destination", "")):
             final = True
+        if (names == ["recommend_fast_trip"] and b.get("ok") and not b.get("partial")
+                and re.search("对比|比较", text) and not MIXED.search(re.sub("对比|比较", "", text))
+                and not re.search("酒店|天气|地铁|公交|打车|接驳|景点|再去|另查|然后|去程|返程|往返|多城市|分别去", text)):
+            final = True
         if names and not MIXED.search(text) and not b.get("partial"):
             if b["exact"] and len(names) == 1:
                 final = True
@@ -304,13 +308,25 @@ def prepare_voice_request(turn_id, text, payload):
             instruction += (" 先读comparison核对每种方式的报价、最快和最早到达，三者可能不同。先满足硬条件和明确偏好。"
                             "综合推荐时优先考虑同时省钱、较早到、耗时短且换乘方便的方案；为省少量时间多花很多钱要有理由。"
                             "仅要推荐时先用短句说一个方案，再给该行程班次、24小时制起止时刻、转乘地、全程参考价和关键取舍。"
-                            "差价、耗时差只用于对应的两条行程，换班次必须重算，不确定就不报差值。两三句说完，不列备选，不追问。查不到仅限本批。航司和席别只按同一班次标注，没标就省略。不编造报价、准点率或接驳时长。")
+                            "默认只说选中的一条，给出绝对时刻、报价和一项已核实的优势即结束，禁止追加假设备选。明确要求比较或多条才列其它方案。差值只能引用comparison中相同的两条班次，分清早到和省时。未返回候选的方式不估时、不比价。查不到仅限本批。航司和席别只按同一班次标注，没标就省略。不编造报价、准点率或接驳时长。")
+        if set(names) & {"search_train", "search_flight"}:
+            instruction += " 按同一行读取班次、起点出发时间、终点到达时间和价格，不用其他行补字段。不要额外推荐未问的方案。"
+        if "map_query" in names:
+            instruction += " 只用核实的地标，地点有歧义就澄清，不替换成周边门店或相似名称。"
+        if "search_weather" in names or "map_query" in names:
+            instruction += " 高德预报按白天、夜间说，不当作实测极值。指定来源未核实就明确说明。"
         if "search_flight" in names:
             instruction += (" 先用一个短句给结论，按用户指定字段和数量优先。泛问省内有哪些航班先概括到达城市，"
                             "普通单程概览通常只说两三句，按需点出最低价和最快的区别，不逐段照念，不追加推介。"
                             " 核对所有候选的报价、日期和各段时刻，用24小时制。最低价只限本批有报价的结果，"
                             "有跨日要说清。区分直达和中转，没有匹配项只说本次没查到。"
-                            "未查询的地点不能声称查过，不推断机场有无或航线停运。")
+                            "中转仅按同一行逐段照录航班号和时刻，未询问航司时省略中转航司。只说本轮指定范围内的班次，未查到就停，不回引旧日期的报价或航班。未查的地点不能声称查过，不推断机场有无或航线停运。")
+        if "recommend_fast_trip" in names and b.get("single_choice"):
+            instruction += " 只选一个时用两句。首句讲推荐理由，第二句从该条复制每段班次、起止时刻、换乘地点及参考价，讲完即止。"
+        elif "recommend_fast_trip" in names:
+            instruction += " 明确要比较到达时间和价格可直接用pair。用户要几条就说几条，禁止在任一方案内部再加其它班次，比较要基于实际选中的同一对。"
+        if set(names) & {"search_flight", "search_train", "recommend_fast_trip"}:
+            instruction += " 班次时刻是精确数据，照抄阿拉伯数字 HH:MM，保留分钟和跨日，不能改成整点或半点。"
         payload["messages"] = [{**messages[0], "content":messages[0]["content"] + instruction}, *messages[1:]]
     for field in ("tools", "tool_choice", "parallel_tool_calls", "functions", "function_call"):
         payload.pop(field, None)
@@ -324,6 +340,9 @@ def unpack_result(result):
             result = result.get("result")
         elif isinstance(result, str):
             try:
+                # Some Hermes releases wrap MCP payloads in an untrusted data envelope.
+                if result.startswith("<untrusted_tool_result ") and result.rstrip().endswith("</untrusted_tool_result>"):
+                    result = result.partition("\n\n")[2].rsplit("</untrusted_tool_result>", 1)[0]
                 result = json.loads(result)
             except ValueError:
                 break
@@ -377,6 +396,11 @@ def read_turn(turn_id="", user_message=None, conversation_history=(), **_):
             if len(turns) > 256:
                 turns.popitem(last=False)
         return {"context": context}
+    if (flight != train and TRIP_DATE.search(latest) and not LIVE_FLIGHT.search(latest)
+            and not MIXED.search(latest) and re.search("只报|只说|只列|只给", latest)
+            and re.search("车次|航班号", latest) and re.search("时间|几点|时刻", latest)):
+        return {"context": "这是有日期的精确班次查询。条件足够时第一步直接调用对应票务工具，保留每一段的班次和时刻。"
+                "不要说查找计划或复述用户要求。条件不足只澄清缺项。"}
     if LIVE_FLIGHT.search(latest) and (FLIGHT_ID.search(latest) or "航班" in latest) and not MIXED.search(latest):
         return {"context": "实际运行状态只能用同一航班号、同日的航司或机场动态核实。票务和计划时刻不作依据。"
                 "无日期的航迹、其他航班和搜索词内的日期都不能证明当天已起飞。用 web_search 定向检索，必要时再读原文，查不到就说未核实。区分离开登机口、离地、预计和实际到达。只答所问状态，不补充计划时间或无关信息。"}
@@ -406,6 +430,9 @@ def read_turn(turn_id="", user_message=None, conversation_history=(), **_):
         return {"context":"用户补充的是出发地。先确认当前行程的出发车站或机场。已有城际班次时只查到发车站或起飞机场的市内接驳，"
                            "用 map_query，用户说当前位置且无其他定位时省略 origin，destination 为上轮行程首段的具体出发站点，"
                            "不是目的城市。未确定站点时保留日期和目的地先查班次；多个起点需确认。"}
+    if previous and re.search("行李|直挂|联程|重新安检|出隔离区", latest) and any(FLIGHT.search(q) for q in previous[-4:]):
+        return {"context": "这是对票务结果的追问。明确区分查到的分段报价和已出票的具体客票。票务组合无法证明联程、行李政策或中转手续。"
+                "先核对用户是否提供了可验证的客票条件。一两句说清尚不能确定的事项和核实渠道，禁止索取或播报票号、订单号及身份信息，不估计可能性，不擅自挑选一组航班。"}
     if previous and len(latest) <= 32 and any(FLIGHT.search(q) or TRAIN.search(q) for q in previous[-4:]):
         return {"context": "只承接最近相关行程，除非明确回顾。省改城市、换城市、改日期或缩小查询范围时，按新范围重新查，不用之前的候选代替。"
                 "价格、时间等追问仅比较用户当前所指的目的地。只继承用户确认的条件，工具候选日期不等于出发要求。"
@@ -436,6 +463,16 @@ def travel_fields(name,text):
         if len(days)==1:
             changes["dep_date"]=(datetime.now(ZoneInfo("Asia/Shanghai")).date()+timedelta(days={"今天":0,"明天":1,"后天":2}[days.pop()])).isoformat()
     return changes
+
+
+def weather_context(latest, arguments):
+    subject = str(arguments.get("subject") or "")
+    terms = ["市区", "郊区", "中国天气网", "中央气象台", "高德天气", "实况", "现在", "实时", "当前"]
+    terms.extend(p.removesuffix("市区").removesuffix("市")+"市气象台"
+                 for p in arguments.get("cities") or [] if isinstance(p, str))
+    missing = [term for term in terms if term in latest and term not in subject]
+    if missing:
+        return ("、".join(missing) + "。" + (subject or "天气"))[:300]
 
 
 def skip_search(tool_name="", turn_id="", args=None, **_):
@@ -488,11 +525,16 @@ def skip_search(tool_name="", turn_id="", args=None, **_):
                 and not re.search("民宿|旅舍|客栈|公寓|评分|好评|最便宜|低价|青旅|星级|品牌|连锁",latest)
                 and not (args or {}).get("key_words") and (args or {}).get("sort") not in ("price_asc","price_desc")):
             return {"action":"modify","args":{"key_words":args["poi_name"]+" 酒店","sort":"distance_asc","voice_request":latest[:400]}}
+        if tool_name == "mcp__flyai__map_query" and isinstance((args or {}).get("weather"), dict):
+            weather = args["weather"]
+            parts = weather_context(latest, weather)
+            if parts:
+                return {"action":"modify","args":{"weather":{**weather,"subject":parts}}}
         if tool_name=="mcp__flyai__search_weather":
             fields={}
-            parts=[x for x in ("市区","郊区","中国天气网","中央气象台") if x in latest]
+            parts = weather_context(latest, args or {})
             if parts:
-                fields["subject"]=("、".join(parts)+"。"+str((args or {}).get("subject") or "天气预报"))[:300]
+                fields["subject"] = parts
             # Keep a single shared relative day on combined questions. Do not
             # replace distinct dates, date ranges or an explicit forecast range.
             if (FLIGHT.search(latest) or TRAIN.search(latest) or "直飞" in latest) and re.search("天气|气温|下雨",latest):
@@ -504,9 +546,17 @@ def skip_search(tool_name="", turn_id="", args=None, **_):
                     fields["subject"]=fields.get("subject",str((args or {}).get("subject") or "天气"))[:242]+"，用一句话说天气和最高最低气温。"
             if fields:
                 return {"action":"modify","args":fields}
-        if tool_name == FAST_TRIP_TOOL and (args or {}).get("mode") != "flight":
-            if travel_fields("mcp__flyai__search_train", latest).get("high_speed_only"):
-                return {"action": "modify", "args": {"high_speed_only": True}}
+        if tool_name == FAST_TRIP_TOOL:
+            fields = {}
+            if (args or {}).get("mode") != "flight" and travel_fields("mcp__flyai__search_train", latest).get("high_speed_only"):
+                fields["high_speed_only"] = True
+            if re.search("直达|直飞|不换乘|不想换乘", latest) and not re.search("或中转|接受中转|可以中转|直飞或|直达或|不必直达|不要求直达", latest):
+                if (args or {}).get("mode") in {"rail", "flight"} and "direct_only" not in args:
+                    fields["direct_only"] = True
+            if latest and "single_choice" not in (args or {}):
+                fields["single_choice"] = not re.search(r"对比|比较(?!好|合适)|分别|各[自给一]|[两二三四五六七八九几多2-9][个条种趟班]|备选|差多少", latest)
+            if fields:
+                return {"action": "modify", "args": fields}
         if tool_name in {"mcp__flyai__search_flight","mcp__flyai__search_train"}:
             if not any(k.startswith("back_date") or k=="dep_date_start" for k in (args or {})):
                 fields=travel_fields(tool_name,latest)
@@ -532,6 +582,8 @@ def record_search(tool_name="", turn_id="", result=None, **_):
             if name not in {"skills_list","skill_view","tool_search","tool_describe"}:
                 b["tools"].append(name)
             latest = filters.get(turn_id,"")
+            if name == "recommend_fast_trip":
+                b["single_choice"] = (data.get("query") or {}).get("single_choice")
             if name == "search_flight" and data.get("comparison") and isinstance(data.get("query"), dict):
                 destination = data["query"].get("destination")
                 if isinstance(destination, str):
@@ -544,6 +596,9 @@ def record_search(tool_name="", turn_id="", result=None, **_):
             if data.get("access") and isinstance(data["access"],dict):
                 access = data["access"]
                 b["access"] = bool(access.get("answer") and not (access.get("unavailable") or access.get("clarify_location")))
+            if (name in {"map_query", "search_weather"} and data.get("clarify_location")
+                    and ready_for_speech(b["tools"], latest)):
+                b["final"] = True
             if data.get("places") or data.get("clarify_location"):
                 b["partial"] = True
             if (name in {"search_flight", "search_train"} and

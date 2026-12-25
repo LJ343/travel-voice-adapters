@@ -218,11 +218,16 @@ def route_highlights(rows, flight):
     grouped = {}
     for row,label in by:
         grouped.setdefault(id(row),(row,[]))[1].append(label)
+    # A mixed overview must keep a nonstop option even if a connection arrives first.
+    direct = [r for r in rows if len(r[4]) == 1 and not r[4][0].get("stopInfos")]
+    if direct and not any(id(r) in grouped for r in direct):
+        row = min(direct, key=lambda r: (r[1], r[0]))
+        grouped[id(row)] = (row, ["直达中最早到达"])
     lines = []
     for (dep,arr,cost,item,segs),labels in grouped.values():
         minutes = round((arr-dep).total_seconds()/60)
         path = "，".join(
-            f"{plain(seg.get('marketingTransportNo'))} "
+            f"{plain(seg.get('marketingTransportNo'))} {plain(seg.get('marketingTransportName'))} "
             f"{station(seg,'dep',flight,True)} {seg['depDateTime'][11:16]} → "
             f"{station(seg,'arr',flight,True)} {seg['arrDateTime'][5:16]}"
             for seg in segs)
@@ -256,7 +261,7 @@ def flight_evidence(rows):
     for row in selected.values():
         dep, arr, price, _, segments = row
         path = " / ".join(
-            f"{plain(s.get('marketingTransportNo'))} "
+            f"{plain(s.get('marketingTransportNo'))} {plain(s.get('marketingTransportName'))} "
             f"{plain(s.get('depStationCode'))} {plain(s.get('depDateTime'))[:16]} → "
             f"{plain(s.get('arrStationCode'))} {plain(s.get('arrDateTime'))[:16]}"
             for s in segments)
@@ -269,7 +274,8 @@ def flight_evidence(rows):
         city = plain(segments[-1].get("arrCityName"))
         facts.append(f"{city} {path}，{round((arr-dep).total_seconds()/60)}分钟，参考价{fare} " + " ".join(tags))
     return {"候选数":len(rows), "直达数":sum(len(r[4]) == 1 for r in rows),
-            "到达城市":[c for c in cities if c][:30], "核对用行程":facts}
+            "到达城市":[c for c in cities if c][:30], "核对用行程":facts,
+            "证据范围":"行程组合仅表示可供查询的分段方案。航司为销售方。未确认联程出票、实际承运、行李直挂或中转手续。"}
 
 
 def transport_reply(tool, text, args, items, now):
@@ -302,7 +308,8 @@ def transport_reply(tool, text, args, items, now):
             return None
         return "\n\n".join(render_item(tool,r[3],i+1) for i,r in enumerate(rows[:n or len(rows)]))
     if (flight and not n and not (earliest or arrival or late or fastest or numbered or cheapest)
-            and len(rows)>3 and all(len(r[4])>1 for r in rows)
+            and len(rows)>3 and any(len(r[4])>1 for r in rows)
+            and len({plain(r[4][-1].get("arrCityName")) for r in rows}) == 1
             and not re.search("余票|几张|剩余|航站楼|舱位|座位|行李|退改|只说|只报|只要|经停|直达|直飞",text)):
         highlights = route_highlights(rows, flight)
         if highlights:
@@ -311,6 +318,17 @@ def transport_reply(tool, text, args, items, now):
         n=1 if earliest or late or fastest or numbered or cheapest else 3
     output=[]
     for dep,arr,cost,item,segments in rows[:n]:
+        if (len(segments) > 1 and TIME_ONLY.search(text)
+                and not re.search("到达|到站|落地|抵达|价格|票价|多少钱|余票|时长|多久|用时|航站楼",text)):
+            legs = []
+            for seg in segments:
+                start = scheduled_time(seg.get("depDateTime"), TZ)
+                if not start or start.date() != dep.date():
+                    break
+                legs.append(f"{plain(seg['marketingTransportNo'])}，{start:%H:%M}{'起飞' if flight else '发车'}")
+            if len(legs) == len(segments):
+                output.append("，转".join(legs)+"。")
+                continue
         if len(segments)!=1:
             output.append(render_item(tool,item,len(output)+1))
             continue

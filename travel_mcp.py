@@ -63,7 +63,7 @@ WEATHER_SCHEMA = {
                   "items": {"type": "string", "format": "date"},
                   "description": "北京时间绝对日期 YYYY-MM-DD；缺省查今天。"},
         "subject": {"type": "string", "maxLength": 300,
-                    "description": "用户关心的天气内容，如气温、降水或空气质量。"},
+                    "description": "保留用户指定的来源和时段。现在的气温、湿度注明实况；按天查询注明预报。"},
     },
     "additionalProperties": False,
 }
@@ -97,6 +97,7 @@ FAST_TRIP_SCHEMA = {
         "destination": {"type": "string", "minLength": 1, "description": "用户明确提供的目的地。"},
         "dep_date": {"type": "string", "format": "date", "description": "仅用户给出的出发日。未给日期先问，系统时间和日期换算示例不算用户要求。"},
         "mode": {"enum": ["flight", "rail", "both"], "description": "用户指定方式时按指定，未限定就传 both。"},
+        "single_choice": {"type": "boolean", "description": "只需选一条行程时传 true。明确要列举或比较多条时传 false。"},
         "criterion": {"enum": ["balanced", "duration", "arrival", "price"], "default": "balanced",
                       "description": "一般推荐或有多个考虑因素选 balanced。仅明确最快用 duration，最早到用 arrival，省钱优先用 price。"},
         "max_price": {"type": "integer", "minimum": 1, "maximum": 10000000, "description": "明确的单人票价上限（元）。"},
@@ -220,6 +221,11 @@ async def product_result(name, text, args, raw, access, origin, client):
     result = {"query":args, "returned":len(selected), "places":places,
               "answer":without_web_links(speech)}
     if access and client is not None:
+        # For a nearby property public transit may have no usable segment.
+        # Respect explicit modes and accessibility constraints.
+        if (name in rules.HOTELS and access == "transit" and origin and origin in text and re.search("附近|周边", text)
+                and not re.search("公交|地铁|公共交通|巴士|大巴|换乘|坐车|乘车|打车|驾车|开车|骑行|无障碍|轮椅|步行|行李|不|别|少走", text)):
+            access = "walking"
         params = {"mode":access,"destination":places[0]["name"],"destination_city":city}
         if origin:
             params.update(origin=origin,city=city)
@@ -243,6 +249,14 @@ async def query_travel(settings, name, arguments, now, *, client=None):
     assumption = ""
     if name in TRANSPORT:
         flight = name == "search_flight"
+        # A departure-sorted first page can contain only connections. Do not
+        # impose an unrequested earliest/latest sort on a general overview.
+        if (flight and not depart_now and arguments.get("sort_type") in (6, 7)
+                and re.search("哪些|有什么|概览|班次情况", request_text)
+                and not re.search("早|晚|首班|末班|最先|最后|第一|排序|按.*时间|顺序|时段|出发时间|起飞时间|到达时间", request_text)
+                and not any(k in arguments for k in ("journey_type","transport_no","dep_hour_start","dep_hour_end",
+                                                      "arr_hour_start","arr_hour_end","dep_date_start","back_date"))):
+            arguments.pop("sort_type")
         if not arguments.get("origin") and arguments.get("transport_no"):
             return {"query":arguments,"returned":0,"answer":"按编号查票务还需确认出发地点，请向用户确认，勿假设起点。"}
         if not arguments.get("origin"):
@@ -294,10 +308,14 @@ async def query_travel(settings, name, arguments, now, *, client=None):
             response = {"query":arguments,"returned":len(items),"answer":without_web_links(projection)}
             # Explicitly requested two-field readouts already have a verified projection.
             if (rules.TIME_ONLY.search(request_text) and
-                    re.fullmatch(r"(?:[A-Z0-9]{2,8}，\d{2}:\d{2}(?:起飞|发车)。\s*)+",projection)):
+                    re.fullmatch(r"(?:[A-Z0-9]{2,8}，\d{2}:\d{2}(?:起飞|发车)(?:，转[A-Z0-9]{2,8}，\d{2}:\d{2}(?:起飞|发车))*。\s*)+",projection)):
                 response["fields"] = ["service_number", "departure_time"]
             elif name == "search_flight" and eligible and not re.search("只报|只说|只要|仅报|仅需",request_text):
                 response["comparison"] = rules.flight_evidence(eligible)
+            elif name == "search_train" and not re.search("只报|只说|仅报|仅需", request_text):
+                rows = rules.rows_for(name, items, arguments, request_text, now)
+                options = [trip_option(d, a, price, legs, False) for d, a, price, _, legs in rows]
+                response["options"] = [line for line in options if line][:12]
             return response
     outcome = {"tool": name, "arguments": arguments, "ok": True, "result": raw}
     rendered, bindings = render_results([outcome], assumption=assumption, not_before=now if depart_now else None)
@@ -346,7 +364,35 @@ def compare_modes(candidates, rank, by_arrival):
     return out
 
 
-def trip_comparison(results):
+def trip_pairs(results):
+    """Compare like with like. Keep a bounded set of pairs, never a free-floating delta."""
+    if len(results) != 2 or not all(results):
+        return []
+    pairs = {}
+    for label, key in (("最早到达", lambda r: (r[1], r[1]-r[0])),
+                       ("在途最短", lambda r: (r[1]-r[0], r[1])),
+                       ("最低价", lambda r: (r[4], r[1]-r[0], r[1]))):
+        pools = [[r for r in rows if label != "最低价" or r[4] is not None] for rows in results]
+        if not all(pools):
+            continue
+        x, y = (min(pool, key=key) for pool in pools)
+        if (id(x), id(y)) in pairs:
+            continue
+        a, b = sorted((x, y), key=lambda r: (r[1], r[1]-r[0]))
+        def code(r):
+            return "转".join(plain(seg.get("marketingTransportNo")) for seg in r[2]["journeys"][0]["segments"])
+        earlier = int((b[1]-a[1]).total_seconds()//60)
+        saved = int(((b[1]-b[0])-(a[1]-a[0])).total_seconds()//60)
+        facts = [f"{code(a)}比{code(b)}早到{earlier}分钟" if earlier else f"{code(a)}与{code(b)}到达时刻相同",
+                 f"耗时{'少' if saved > 0 else '多'}{abs(saved)}分钟" if saved else "耗时相同"]
+        if a[4] is not None and b[4] is not None:
+            gap = b[4]-a[4]
+            facts.append(f"报价{'低' if gap > 0 else '高'}{abs(gap):f}元" if gap else "报价相同")
+        pairs[id(x), id(y)] = label + "各一条，" + "，".join(facts)
+    return list(pairs.values())
+
+
+def trip_comparison(results, *, deltas=True):
     """Compare observable trade-offs. The model decides how much each matters."""
     summary = []
     first_arrivals = []
@@ -366,9 +412,16 @@ def trip_comparison(results):
         fastest = min(rows, key=lambda r: (elapsed(r), r[1]))
         first = min(rows, key=lambda r: (r[1], elapsed(r)))
         first_arrivals.append(first)
-        examples = [(first, "最早到中耗时最短"), (fastest, "在途最短")]
+        examples = [(first, "最早到达"), (fastest, "在途最短")]
         if priced:
             examples.append((min(priced, key=lambda r: (r[4], elapsed(r), r[1])), "最低报价"))
+        direct = [r for r in rows if len(r[2]["journeys"][0]["segments"]) == 1
+                  and not r[2]["journeys"][0]["segments"][0].get("stopInfos")]
+        if direct and len(direct) != len(rows):
+            examples.append((min(direct, key=lambda r: (elapsed(r), r[1])), "直达在途最短"))
+            fares = [r for r in direct if r[4] is not None]
+            if fares:
+                examples.append((min(fares, key=lambda r: (r[4], elapsed(r))), "直达最低报价"))
         grouped = {}
         for row, tag in examples:
             grouped.setdefault(id(row), (row, []))[1].append(tag)
@@ -377,21 +430,27 @@ def trip_comparison(results):
             codes = numbers(item)
             fare = f"{cost:f}元" if cost is not None else "价格未知"
             end = arr.strftime("%H:%M" if dep.date() == arr.date() else "%m-%d %H:%M")
-            text = f"{kind}{'/'.join(tags)} {codes} {dep:%H:%M}到{end} {int((arr-dep).total_seconds()//60)}分 {fare}"
-            if cost is not None and fastest[4] is not None and cost < fastest[4]:
+            text = f"{kind}{'/'.join(tags)} {codes} {dep:%H:%M}出发→{end}到达 {int((arr-dep).total_seconds()//60)}分 {fare}"
+            if deltas and cost is not None and fastest[4] is not None and cost < fastest[4]:
                 delta = int(((arr-dep)-elapsed(fastest)).total_seconds()//60)
-                text += f"，比该方式在途最短方案省{fastest[4]-cost:f}元、多用{delta}分"
+                text += f"，比{numbers(fastest[2])}省{fastest[4]-cost:f}元" + (f"、多用{delta}分" if delta else "，耗时相同")
             summary.append(text)
     if len(first_arrivals) == 2:
         a, b = sorted(first_arrivals, key=lambda r: (r[1], elapsed(r)))
         left, right = ("飞机", "铁路") if a[3] == "search_flight" else ("铁路", "飞机")
+        if not deltas:
+            if (a[4] is not None and b[4] is not None and a[4] < b[4] and a[1] < b[1]
+                    and elapsed(a) < elapsed(b)
+                    and len(a[2]["journeys"][0]["segments"]) <= len(b[2]["journeys"][0]["segments"])):
+                summary.append(f"两种方式各取最早抵达的一条，{numbers(a[2])}更便宜、到得更早、用时更短且换乘次数不更多。")
+            return summary
         diff = int((b[1]-a[1]).total_seconds()//60)
         duration = int((elapsed(b)-elapsed(a)).total_seconds()//60)
         fact = f"各自最早到达方案对比：{left}比{right}早到{diff}分" if diff else f"{left}与{right}最早到达时刻相同"
-        fact += f"，{left}耗时{'少' if duration >= 0 else '多'}{abs(duration)}分"
+        fact += "，耗时相同" if not duration else f"，{left}耗时{'少' if duration >= 0 else '多'}{abs(duration)}分"
         if a[4] is not None and b[4] is not None:
             delta = b[4]-a[4]
-            fact += f"，{left}比{right}{'便宜' if delta >= 0 else '贵'}{abs(delta):f}元"
+            fact += "，报价相同" if not delta else f"，{left}比{right}{'便宜' if delta >= 0 else '贵'}{abs(delta):f}元"
         summary.append(f"仅限{numbers(a[2])}与{numbers(b[2])}这两条行程，" + fact)
     return summary
 
@@ -439,7 +498,8 @@ def trip_option(dep, arr, cost, segments, flight):
         previous = end
     fare = f"{cost:f}元" if cost is not None else "价格未知"
     minutes = int((arr-dep).total_seconds()//60)
-    return f"{fare} {minutes}分 " + " / ".join(parts)
+    kind = "换乘" if len(segments) > 1 else ("经停" if flight and segments[0].get("stopInfos") else "直达")
+    return f"{fare} {minutes}分 " + " / ".join(parts) + f" [{kind}]"
 
 
 async def query_fast_trip(settings, arguments, now):
@@ -507,10 +567,19 @@ async def query_fast_trip(settings, arguments, now):
             options[label] = trip_options(rows)
         guidance = ("优先选择本批有报价中最低的，缺价不能当免费。" if criterion == "price" else
                     "综合价格、出发及到达时刻、全程耗时、换乘等待与换站便利性自主选择，不按列表顺序选。")
+        single = arguments.get("single_choice", False)
+        comparison = trip_comparison(results, deltas=not single)
+        pair = {"matched_differences": trip_pairs(results)} if single and mode == "both" and all(results) else {}
+        if not single and mode == "both" and all(results):
+            # Keep each delta next to the two complete rows it actually describes.
+            pair = {"各方式最早到达的两条": [min(rows, key=lambda r: (r[1], r[1]-r[0]))[5] for rows in results],
+                    "仅限以上两条": comparison[-1]}
         return {"query": arguments, "returned": sum(len(v) for v in options.values() if isinstance(v, list)),
                 "answer": "标签仅在各自交通方式的本批候选内比较。每行全程参考价、总耗时含换乘，不含接驳及值机安检。"
-                          + guidance + "遵守用户限制，推荐一条并简述取舍。只比较本批，勿推断余票或保证能衔接。",
-                "options": options, "comparison": trip_comparison(results)}
+                          + guidance + "默认只给一条，明确要求多个才给多个。每条绑定同一行的班次、时刻、价格。不把最早到说成最快，不把某班差值套给别的班次。",
+                "options": options, "comparison": comparison, **({"pair":pair} if pair else {}),
+                "scope": ("仅一条。给出每段班次，按原样复制24小时制HH:MM的首发和到达时刻，分钟不得取整。保留换乘站、总时长及全程报价。理由只说自身优势。不要追加备选或主动报差值。若明确要求差值，只能逐字采用 matched_differences 中同一对班次的差值。"
+                          if single else "按要求数量。若比到达时间和价格，优先用pair中的两条，逐条照录班次、HH:MM时刻和价格，不另加备选。选其它组合只说各自实价和绝对时刻，不引用差值。")}
 
     rank = (lambda entry: (entry[1], entry[1] - entry[0])) if by_arrival else (lambda entry: (entry[1] - entry[0], entry[1]))
     depart, arrive, item, tool, _, selected = min(candidates, key=rank)
@@ -522,7 +591,7 @@ async def query_fast_trip(settings, arguments, now):
     coverage = {candidate[3] for candidate in candidates}
     lead = f"{depart.month}月{depart.day}日，本次查到{metric}的是这趟{kind}方案，途中约{duration_text}。"
     if mode == "both" and len(coverage) == 1:
-        lead = f"{depart.month}月{depart.day}日，这次只有{kind}返回可比方案。{metric}的一条，途中约{duration_text}。"
+        lead = f"{depart.month}月{depart.day}日，这次只有{kind}返回可比方案，其它方式的耗时和报价未核实。{metric}的一条，途中约{duration_text}。"
     record("fast_trip_selected", tool=tool, depart=depart.isoformat(), arrive=arrive.isoformat(), criterion=metric)
     access = "到机场的路上还要留出时间，并预留值机和安检时间。" if tool == "search_flight" else "到车站的时间另算。"
     segments=records(records(item["journeys"])[0]["segments"])
@@ -569,16 +638,56 @@ async def map_with_weather(settings, client, arguments, now):
             "unavailable":all(p.get("unavailable") for p in parts.values())}
 
 
+async def amap_weather(client, places, days, subject, now):
+    # Keep source-specific, long-range and specialised queries on the search path.
+    if "高德" not in subject and re.search("根据|按照|来自|依据|来源|官方|墨迹|彩云|和风|天气通|天气频道", subject):
+        return
+    if re.search("气象|天气网|郊区|空气|穿衣|风|紫外线|小时|逐时|早上|上午|下午|傍晚|"
+                 "降水量|降雨量|概率|能见度|预警|体感|日出|日落|指数|历史|实测最高|实测最低|雷达|预报平台", subject):
+        return
+    if not all(0 <= (date.fromisoformat(day)-now.date()).days <= 3 for day in days):
+        return
+    live = bool(re.search("现在|此刻|实时|实况|当前|湿度", subject))
+    if live and (days != [now.date().isoformat()] or re.search("预报|最高|最低|白天|夜间|晚上", subject)):
+        return
+    try:
+        async with asyncio.timeout(4):
+            maps = amap_routes.Maps(client)
+            results = await asyncio.gather(*(maps.weather(place, days, now, live) for place in places),
+                                           return_exceptions=True)
+            for row in results:
+                if isinstance(row, amap_routes.Ambiguous):
+                    return {"answer": str(row), "clarify_location": True}
+            if any(isinstance(row, BaseException) for row in results):
+                raise amap_routes.Unclear()
+    except (TimeoutError, OSError, ValueError, amap_routes.Unclear) as exc:
+        record("weather_amap_fallback", reason=type(exc).__name__)
+        return
+    record("weather_search_result", provider="amap", verified=True, places=places, days=days,
+           kind="live" if live else "forecast", results=results)
+    return {"query": {"cities": places, "dates": days}, "source":"高德天气",
+            "answer": "\n".join("\n".join(r["lines"]) + f"\n来源 高德天气 更新于{r['issued']}" for r in results)}
+
+
 async def query_weather(settings, client, arguments, now):
     cities = [city.strip() for city in arguments.get("cities", []) if city.strip()]
     dates = [date.fromisoformat(value).isoformat() for value in arguments.get("dates", [])]
     places = cities or [DEFAULT_DEPARTURE_CITY]
     days = dates or [now.date().isoformat()]
-    subject = (arguments.get("subject") or "查询天气预报")+"。按指定来源和预报时段回答，分清白天、夜间及次日，保留气温范围，不把次日降雨算入当天。"
+    subject = arguments.get("subject") or ""
+    required = next((src for src in ("中央气象台", "中国天气网",
+                    *(p.removesuffix("市区").removesuffix("市")+"市气象台" for p in places))
+                    if src in subject), None)
+    forecast = await amap_weather(client, places, days, subject, now)
+    if forecast:
+        return forecast
+    if "高德" in subject:
+        return {"unavailable": True, "answer": "高德天气未能核实要求的地区、时段或项目。"}
+    subject = (subject or "查询天气预报")+"。按指定来源和预报时段回答，分清白天、夜间及次日，保留气温范围，不把次日降雨算入当天。"
     path=os.getenv("HERMES_TRAVEL_DEEPSEEK_NEWS_PLUGIN")
-    if (path and len(places)==1 and places[0] in ("嘉兴","嘉兴市","嘉兴市区")
+    if (path and ("气象" not in subject or required == "嘉兴市气象台") and len(places)==1 and places[0] in ("嘉兴","嘉兴市","嘉兴市区")
             and days==[(now.date()+timedelta(days=1)).isoformat()]
-            and not re.search("中国天气网|中央气象台|郊区|空气|穿衣|湿度|风|紫外线|逐时|小时|夜间|早上|晚上|降水量|概率|能见度|预警|体感|日出|日落|根据|按照",arguments.get("subject",""))):
+            and not re.search("天气网|中央气象台|来源|郊区|空气|穿衣|湿度|风|紫外线|逐时|小时|夜间|早上|晚上|降水量|概率|能见度|预警|体感|日出|日落|根据|按照",arguments.get("subject",""))):
         address="https://www.jxqx.net/weather/"
         try:
             async with asyncio.timeout(3):
@@ -600,6 +709,17 @@ async def query_weather(settings, client, arguments, now):
     request = SimpleNamespace(today=now.date(), weather_places=places, weather_days=days,
                               weather_subject=subject, weather_context=[])
     answer = await Agent(settings, Model(settings, client), None).weather_reply(request, 1024, {})
+    if required:
+        blocks = []
+        for block in answer.split("\n\n"):
+            lines = block.splitlines()
+            if any(line.startswith("来源 ") and required in line and not re.search("知识库|未核实|未找到|无法确认|非实时", line)
+                   for line in lines):
+                blocks.append(block)
+            else:
+                heading = lines[0] + "\n" if lines and lines[0].endswith("天气") else ""
+                blocks.append(heading + f"未核实到{required}的指定预报。")
+        answer = "\n\n".join(blocks)
     return {"query": {"cities": places, "dates": days}, "answer": without_web_links(discard_stale_current_weather(answer, now.date()))}
 
 

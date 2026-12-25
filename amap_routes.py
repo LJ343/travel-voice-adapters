@@ -68,11 +68,12 @@ def pick(rows, name, city):
     if not name or name.removesuffix("市") == city.removesuffix("市") or (not city and generic):
         raise Ambiguous("请确认所在城市和具体地标全名。")
     ps = [p for p in rows if usable(p) and (not city or not p.get("cityname")
-          or city.removesuffix("市") in p["cityname"])]
+          or city.removesuffix("市") == str(p["cityname"]).removesuffix("市"))]
     def short(s):
         s = re.sub(r"[\s()（）]", "", s)
         if city:
-            s = s.removeprefix(city.removesuffix("市")).removeprefix("市")
+            prefix = city.removesuffix("市")
+            s = s.removeprefix(prefix + "市" if s.startswith(prefix + "市") else prefix)
         return s
     if re.search(r".+(?:火车站|高铁站)$", name):
         station = re.sub(r"(?:火车|高铁)站$", "站", short(name))
@@ -83,12 +84,54 @@ def pick(rows, name, city):
             name = rail[0]["name"]
         else:
             ps = [p for p in ps if not p.get("typecode") or p.get("typecode") == TYPES["火车站"]]
-    exact = [p for p in ps if short(p["name"]) == short(name)]
-    matches = exact or [p for p in ps if short(name) in short(p["name"])
-                        or name in str(p.get("address") or "")]
+    # An address hit, branch name or gate is not the requested landmark.
+    # Treat a parent scenic area's named POI separately from its facilities.
+    def scenic(p):
+        return str(p.get("typecode", "")).startswith("11")
+
+    key = short(name)
+    if not key:
+        raise Ambiguous("请确认所在城市和具体地标全名。")
+    exact = [p for p in ps if short(p["name"]) == key]
     if generic and not exact:
         raise Ambiguous("请确认所在城市和具体地标全名。")
+    matches = exact
+    if matches and any(scenic(p) for p in matches):
+        # A district label can duplicate a named attraction at a different centroid.
+        matches = [p for p in matches if not str(p.get("typecode", "")).startswith("19")]
+        # Prefer a specific attraction over a generic scenic label only within one district.
+        typed = [p for p in matches if scenic(p) and p.get("typecode") != "110000"]
+        if (typed and all(scenic(p) for p in matches) and matches[0].get("adcode")
+                and len({p.get("adcode") for p in matches}) == 1):
+            matches = typed
+    if not matches and len(key) >= 2:
+        matches = [p for p in ps if scenic(p) and
+                   re.sub(r"(?:博物院|博物馆|风景名胜区|风景区|景区)$", "", short(p["name"])) == key]
     if not matches:
+        children = []
+        for p in ps:
+            if not scenic(p):
+                continue
+            parent, sep, child = short(p["name"]).rpartition("-")
+            # Without a city argument, only strip the candidate's own city prefix.
+            # Keep all matching cities in contention for the distance check below.
+            if not city and isinstance(p.get("cityname"), str):
+                region = p["cityname"].removesuffix("市")
+                if region and not key.startswith(region):
+                    parent = parent.removeprefix(region + "市" if parent.startswith(region+"市") else region)
+            if not sep or not child or re.search("入口|出口|停车场|售票处|游客中心|码头|出入口", child):
+                continue
+            area = re.sub(r"(?:风景名胜区|旅游风景区|风景区|旅游区|景区)$", "", parent)
+            if key == child or (area and key.startswith(area) and len(key) >= len(area)+2
+                                and child.startswith(key[len(area):])):
+                children.append(p)
+        matches = children
+    if not matches and len(key) >= 2:
+        # Accept only qualified aliases. Never match arbitrary substrings of addresses.
+        matches = [p for p in ps if short(p["name"]).replace("-", "") == key.replace("-", "")]
+    if not matches:
+        if ps:
+            raise Ambiguous("检索结果与指定地点名称不完全一致，请补充地标全名或所在区县。")
         raise Unclear("没有核实到指定地点，请补充城市和地标全名。")
     p = matches[0]
     if any(meters(p, other) > 500 for other in matches[1:]):
@@ -231,6 +274,68 @@ class Maps:
         if r.status_code != 200 or data.get("status") != "1":
             raise Unclear("高德地图暂时无法查询，请稍后再试。")
         return data
+
+    async def weather_get(self, endpoint, **params):
+        # Only server-selected endpoints. Do not persist query strings containing the key.
+        self.calls.append(endpoint)
+        response = await self.client.get("https://restapi.amap.com/v3/" + endpoint,
+                                         params=dict(key=self.key, **params), timeout=2.5)
+        data = response.json()
+        if response.status_code != 200 or data.get("status") != "1":
+            raise Unclear("天气接口暂不可用。")
+        return data
+
+    async def weather(self, place, days, now, live=False):
+        from datetime import datetime, timedelta
+        district = await self.weather_get("config/district", keywords=place, subdistrict=0)
+        options = {}
+        for row in district.get("districts", []):
+            name, code = row.get("name", ""), row.get("adcode", "")
+            if (row.get("level") in ("city", "district", "province") and re.fullmatch(r"[0-9]{6}", code)
+                    and (name == place or name[-1:] in ("市", "区", "县") and name[:-1] == place)):
+                options[code] = name
+        if len(options) > 1:
+            raise Ambiguous("有多个同名地区，请补充省市和区县。")
+        if not options:
+            raise Unclear("未确认天气区域。")
+        code, city = next(iter(options.items()))
+        data = await self.weather_get("weather/weatherInfo", city=code, extensions="base" if live else "all")
+        records = [r for r in data.get("lives" if live else "forecasts", []) if r.get("adcode") == code]
+        if len(records) != 1 or records[0].get("city") != city:
+            raise Unclear("天气区域不匹配。")
+        info = records[0]
+        issued = datetime.strptime(info["reporttime"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=now.tzinfo)
+        if not timedelta(0) <= now-issued <= timedelta(hours=2 if live else 18):
+            raise Unclear("天气数据不够新。")
+
+        def temperature(value):
+            if not re.fullmatch(r"-?\d{1,2}(?:\.\d+)?", str(value)) or not -90 <= float(value) <= 65:
+                raise Unclear("气温数据缺失。")
+            return f"{value}℃"
+
+        def condition(value):
+            if not re.fullmatch(r"[一-龥转到~\-]{1,18}", str(value)):
+                raise Unclear("天气现象缺失。")
+            return value
+
+        lines = []
+        if live:
+            if issued.date() != now.date() or days != [now.date().isoformat()]:
+                raise Unclear("非当日实况。")
+            humidity = int(info["humidity"])
+            if not 0 <= humidity <= 100:
+                raise Unclear("湿度无效。")
+            lines.append(f"{city} {issued:%Y-%m-%d %H:%M} 实况，{condition(info['weather'])}，"
+                         f"气温{temperature(info['temperature'])}，相对湿度{humidity}%。")
+        else:
+            for day in days:
+                matches = [c for c in info.get("casts", []) if c.get("date") == day]
+                if len(matches) != 1:
+                    raise Unclear("缺少指定日期预报。")
+                c = matches[0]
+                lines.append(f"{city} {day} 预报，白天{condition(c['dayweather'])}，{temperature(c['daytemp'])}，"
+                             f"夜间{condition(c['nightweather'])}，{temperature(c['nighttemp'])}。")
+        return dict(city=city, adcode=code, issued=info["reporttime"], lines=lines)
 
     async def resolve(self, name, city):
         args = dict(region=city, city_limit="true") if city else {}
