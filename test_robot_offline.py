@@ -262,6 +262,11 @@ class RobotOffline(unittest.TestCase):
                 self.assertEqual(posted.pop()["parameters"],{"targetPointId":"point-a"})
             self.assertEqual(ask("让机器人把手机从样本商店送到示例大厅")["real_dispatches"],1)
             self.assertEqual(posted.pop()["robotId"],"courier-2")
+            with patch.dict(points[0],name="不同的取件区"):
+                mismatch = ask(general)
+                self.assertIn("当前可接单的机器人",mismatch["answer"])
+                self.assertNotIn("目录里没有",mismatch["answer"])
+                self.assertEqual(mismatch["real_dispatches"],0)
             for prefix in ("假设","不必","明天","模拟","不要","预检："):
                 self.assertEqual(ask(prefix+general)["real_dispatches"],0)
             self.assertFalse(posted)
