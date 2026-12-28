@@ -44,7 +44,10 @@ def validate_catalog(robot, options, task_type, params, registry=None, site=None
             if not isinstance(allowed, list) or value not in allowed:
                 raise RobotError('SITE_CONFIGURATION_REQUIRED', field + ' 未列入本机器人、本动作的现场许可表。', field=field)
     warnings = ['目录校验不能证明道路、负载、工装、取卸站用途或人工确认条件已满足。']
-    if robot.get('workStatus') != 'IDLE': warnings.append('设备在线且非手动，但当前非 IDLE；真实请求可能排队或后续失败。')
+    charging_courier = (robot.get('type') == 'DELIVERY' and robot.get('workStatus') == 'CHARGING'
+                        and not robot.get('currentTaskId') and task_type in ('DELIVERY', 'CALL'))
+    if robot.get('workStatus') != 'IDLE' and not charging_courier:
+        warnings.append('设备在线且非手动，但当前非 IDLE；真实请求可能排队或后续失败。')
     if task_type == 'AGV_ORDER' or (task_type == 'AGV_JOB' and robot.get('type') == 'COMPOSITE'):
         warnings.append('loadIndex 表示每组动作的抓取框数量（1 至 100）；name 仅展示。预检不证明指定数量的现场物理动作可执行。')
     if task_type == 'AGV_JOB' and robot.get('type') == 'COMPOSITE':

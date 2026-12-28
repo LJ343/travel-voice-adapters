@@ -22,6 +22,7 @@ import robot_cli
 import robot_intent
 from robot_intent import _normal, _numbered_name_parts, _numbered_robot_key
 import robot_reply
+import voice_assignment
 from airport_service import BAGGAGE_ABANDONED, observe_baggage_result, service_plan
 
 ACTION_NAMES = {'call':'呼叫', 'delivery':'配送', 'tray_transfer':'顶升转运', 'charge':'充电',
@@ -818,6 +819,8 @@ def run_prepared(prepared, source, context, clock, delivery_scope):
             door_context = {}
             if op.get('action') == 'door_open' and prior.get('robot_id') == robot.get('id'):
                 door_context['prior_task_id'] = prior.get('task_id')
+            if entry.get('assigned_type'):
+                door_context['assigned_type'] = entry['assigned_type']
             result = robot_cli.dispatch(args, source=source, delivery_scope=delivery_scope, **door_context)
         except RobotError as exc:
             error = exc.as_dict()
@@ -1040,6 +1043,19 @@ def handle_fast_task(task, *, parser=None, source=None, client_config=None, pars
                                          'elapsed_s': round(time.monotonic() - started, 3)}
                     journal.prepare(key, turn_key, text, [], result=result, context=context)
                     return result
+                if voice and voice_delivery.get('lookup'):
+                    if context.get('uncertain'):
+                        return _uncertain_result(context,clock or current)
+                    platform = InvocationPlatform(source or Platform(ApiClient(config)))
+                    try:
+                        prompt, draft = voice_assignment.propose(platform, voice_delivery['lookup'], resolve_robot)
+                        return noted(prompt, voice_draft=draft)
+                    except voice_assignment.SelectionError as error:
+                        return noted(str(error))
+                    except Clarify as question:
+                        return noted(question.message)
+                    except RobotError:
+                        return noted('暂时无法核对设备和点位，未下发。', 'error')
                 if progress_id is not None:
                     if not isinstance(progress_id, str) or not progress_id.strip() or len(progress_id) > 256:
                         return noted('配送任务需要确认\n请说明要查询的配送任务。')
@@ -1098,6 +1114,9 @@ def handle_fast_task(task, *, parser=None, source=None, client_config=None, pars
                 baggage_call = robot_intent.baggage_call(original) if parser is None else None
                 contacts = robot_intent.delivery_contacts(original) if parser is None else None
                 delivery_plan = robot_intent.direct_delivery_plan(original) if parser is None else None
+                if voice and voice_delivery.get('direct'):
+                    delivery_plan = voice_delivery['direct']
+                    followup = baggage_call = contacts = door = None
                 if route:
                     delivery_plan = {'supported': True, 'mode': 'execute', 'operations': [
                         {'kind':'create', 'action':'delivery', **{k:route[k] for k in ('robot','pickup','destination')}}]}
@@ -1227,15 +1246,50 @@ def handle_fast_task(task, *, parser=None, source=None, client_config=None, pars
                 try:
                     voice_route = (voice and delivery_plan and delivery_plan['mode'] == 'execute'
                                    and delivery_plan['operations'][0]['action'] == 'delivery')
+                    loaded = voice and voice_delivery.get('loaded')
+                    automatic = False
                     if delivery_plan or point_answer:
                         op = plan['operations'][0]
-                        device = resolve_robot(platform, op['robot'])
+                        automatic = (voice and plan['mode'] == 'execute' and (loaded or op['robot'] in ('配送机器人','机器人'))
+                                     and op['action'] in ('call','delivery'))
+                        if automatic:
+                            missing = []
+                            def matches(catalog, robot):
+                                try:
+                                    fields = ('destination',) if loaded else ('pickup','destination')
+                                    for field in fields if op['action']=='delivery' else ('target',):
+                                        _delivery_point(catalog, op[field], robot, field)
+                                    return True
+                                except DeliveryPointQuestion as question:
+                                    missing.append(question)
+                                    return False
+                            try:
+                                device = voice_assignment.select(platform, op, matches,
+                                    approved=(route or {}).get('directories'))
+                            except voice_assignment.SelectionError:
+                                if missing and voice_route and not loaded and len({q.slot for q in missing}) == 1:
+                                    raise missing[0]
+                                raise
+                            op['robot'] = device['id']
+                        else:
+                            device = resolve_robot(platform, op['robot'])
                         if route and route.get('robot_ids') and device['id'] not in route['robot_ids']:
                             return noted('设备与刚才的选择不符，请重新说明配送任务。未下发。')
-                        if device.get('type') != 'DELIVERY':
+                        if device.get('type') != 'DELIVERY' and not (automatic and (loaded or op['action']=='call')):
                             return noted('机器人类型需要确认\n当前设备类型与所说的配送机器人不一致，请核对设备全名。')
                     prepared = prepare_operations(plan,platform,'robot-fast:'+key+':'+turn_key,folder,context,original or text)
-                    if route:
+                    if automatic or (route and route.get('assigned_type')):
+                        prepared[0]['assigned_type'] = device['type']
+                    if route and route.get('directories'):
+                        # A disclosed pickup plus a single fresh destination can only
+                        # use the exact point IDs available on the preceding turn.
+                        directory = route['directories'].get(device['id'], {})
+                        argv = prepared[0]['argv']
+                        params = json.loads(argv[argv.index('--parameters-json') + 1])
+                        if (directory.get(op['pickup']) != [params['pickupPointId']]
+                                or directory.get(op['destination']) != [params['destinationPointId']]):
+                            return noted('设备或点位已变化，未下发。请重新说明取送点。')
+                    elif route:
                         entry = prepared[0]
                         argv = entry['argv']
                         binding = [device['id'], entry['task_text'], argv[argv.index('--parameters-json') + 1]]
@@ -1245,7 +1299,10 @@ def handle_fast_task(task, *, parser=None, source=None, client_config=None, pars
                                 prompt += '物品需人工装入。'
                             prompt += '请说“确认配送”。'
                             return noted(prompt, voice_draft={**op, 'binding':binding, 'prompt':prompt,
-                                         'robot_ids':[device['id']], 'cargo':route.get('cargo')})
+                                         'robot_ids':[device['id']], 'cargo':route.get('cargo'),
+                                         'assigned_type':entry.get('assigned_type')})
+                except voice_assignment.SelectionError as error:
+                    return noted(str(error))
                 except Fallback:
                     return decline('unsupported_operation_or_fields')
                 except DeliveryPointQuestion as question:
@@ -1263,7 +1320,7 @@ def handle_fast_task(task, *, parser=None, source=None, client_config=None, pars
                             prompt = f'目录里没有“{heard}”。请说具体的{role}名称。'
                         else:
                             prompt = question.message + ' 请只说正确的' + role + '。'
-                        return noted(prompt, voice_draft={**op, 'robot_ids':[question.robot_id],
+                        return noted(prompt, voice_draft={**op, 'robot_ids':None if automatic else [question.robot_id],
                                      'choices':question.choices, 'slot':question.slot,
                                      'cargo':(route or {}).get('cargo'), 'prompt':prompt})
                     context['current'] = {'robot': question.robot_name}

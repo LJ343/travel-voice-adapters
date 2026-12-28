@@ -19,7 +19,9 @@ ROBOT_DOMAIN = re.compile(r"机器人|配送点|开[舱仓]|关[舱仓]|确认�
 SCHEMA = {
     "name": TOOL,
     "description": "运行 robot-platform Skill。用当前用户原话和本会话状态查询、预检或模拟调度机器人。仅有离线模拟数据。",
-    "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+    "parameters": {"type": "object", "properties": {
+        "pickup_category": {"type": "string", "description": "仅用于缺少取货点的品类建议。", "maxLength": 12}
+    }, "additionalProperties": False},
 }
 
 
@@ -119,6 +121,10 @@ def register_robot(ctx, *, production):
             if step.get("converse"):
                 return {"context":"本轮只表达个人需求，并未指定操作。按聊天语境自然简短回应，"
                         "若意图不清用一句话问想找附近的店还是想让机器人配送。不要自行查询或调度。"}
+            if step.get("lookup"):
+                focused.add(turn_id)
+                return {"context":"已明确需要机器人配送。直接调用 robot_platform_dispatch。"
+                        "可传 pickup_category 表示物品对应的通用品类，不传设备、点位或命令。只调用一次。"}
             if step.get("ask"):
                 # No tool, network read or execution is needed for missing fields.
                 hold_reply(turn_id, ("离线模拟。 " if sim else "") + step["ask"])
@@ -197,9 +203,18 @@ def register_robot(ctx, *, production):
     def dispatch(args, session_id=None, turn_id=None, **_):
         with lock:
             turn = turns.get(session_id)
-            if not turn or args or (turn_id and turn_id != turn[0]):
+            hint = args.get("pickup_category") if isinstance(args,dict) else None
+            valid_hint = (turn and turn[2].get("lookup") and isinstance(hint,str)
+                          and set(args) == {"pickup_category"} and re.fullmatch(r"[一-龥A-Za-z]{1,12}",hint))
+            if turn and (not turn_id or turn_id == turn[0]) and args and not valid_hint:
+                turns.pop(session_id)
+                hold_reply(turn[0], "无法核对本轮工具参数，未提交。")
+                return json.dumps({"ok":False,"real_dispatches":0,"answer":"无法核对本轮工具参数，未提交。"}, ensure_ascii=False)
+            if not turn or (turn_id and turn_id != turn[0]):
                 return json.dumps({"ok": False, "real_dispatches": 0, "answer": "无法核对本轮用户原话，未提交。"}, ensure_ascii=False)
             turn_id, original, step, expected_sim, previous = turns.pop(session_id)
+            if valid_hint:
+                step["lookup"]["category"] = hint
         simulated = not production or bool(SIMULATION_PREFIX.match(original)) or (home / ".robot-simulation-only").exists()
         text = SIMULATION_PREFIX.sub("", original, count=1) if simulated else original
         counts = {"real_dispatches": 0, "real_platform_calls": 0}
@@ -274,6 +289,13 @@ def register_robot(ctx, *, production):
             current = sessions.get(session_id)
             if current and current["turn"] == turn_id:
                 current["draft"] = result.get("voice_draft")
+                records = result.get("records") or []
+                if result.get("ok") and result.get("result_type") == "execution" and len(records) == 1:
+                    receipt = records[0]
+                    if (receipt.get("submitted") and receipt.get("ok") and
+                            receipt.get("requestedTaskType") == "DELIVERY" and
+                            (receipt.get("data") or {}).get("platformTaskId")):
+                        current["draft"] = {"delivery_submitted": True}
         output = {"simulation": simulated, **counts, "ok": result.get("ok") is True,
                   "result_type": result.get("result_type", "clarification"),
                   "answer": ("离线模拟。 " if simulated else "") + answer}
@@ -302,14 +324,33 @@ def register_robot(ctx, *, production):
             done = turn_id in confirmed_replies or any(
                 item[0] == turn_id and item[2].get("converse") for item in turns.values())
             single = turn_id in focused
+            lookup = any(item[0] == turn_id and item[2].get("lookup") for item in turns.values())
         if done:
             for key in ("tools", "tool_choice", "parallel_tool_calls", "functions", "function_call"):
                 payload.pop(key, None)
         elif single:
             selected = [t for t in payload.get("tools") or [] if (t.get("function") or {}).get("name") == TOOL]
             if selected:
+                if lookup:
+                    tool = selected[0]
+                    schema = {**tool["function"], "description":"根据当前用户原话和设备目录寻找配送取货点。"
+                              "可用物品所属通用品类辅助匹配，不提供点位或指令。",
+                              "parameters":{"type":"object","properties":{"pickup_category":{
+                                  "type":"string","description":"物品所属的具体商铺品类，省略店字，不确定则省略参数。"}},
+                                  "additionalProperties":False}}
+                    selected = [{**tool, "function":schema}]
+                else:
+                    tool = selected[0]
+                    selected = [{**tool,"function":{**tool["function"],"parameters":{
+                        "type":"object","properties":{},"additionalProperties":False}}}]
                 payload["tools"] = selected
 
+    def verified_receipt(turn_id, tool_name):
+        with lock:
+            if tool_name == TOOL and turn_id in focused:
+                return confirmed_replies.get(turn_id)
+
+    final_reply.verified_receipt = verified_receipt
     final_reply.prepare_voice_request = prepare_voice_request
 
     final_reply.allow_text_stream = allow_text_stream

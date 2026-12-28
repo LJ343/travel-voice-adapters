@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 from api_client import ApiClient, DEFAULT_CONFIG, Platform, RobotError, load_config, segment, READ_ONLY_DEPLOYMENT
 from schema_registry import Registry
+from voice_assignment import available
 from task_service import ACTIONS, DEFAULT_STATE, SnapshotPlatform, create_payload, create_request_body, control_payload, preview_command_id, task_outcome, charging_query
 from execution_store import DELIVERY_SESSION_ENV, ExecutionStore, command_namespace, delivery_session_scope
 
@@ -54,7 +55,7 @@ def read_json(path, code):
     try: return json.loads(Path(path).read_text(encoding='utf-8'))
     except (OSError, ValueError): raise RobotError(code, '无法读取有效的本地 JSON 文件。')
 
-def dispatch(args, source=None, *, delivery_scope=None, prior_task_id=None):
+def dispatch(args, source=None, *, delivery_scope=None, prior_task_id=None, assigned_type=None):
     mutation = args.command in ('create', 'control')
     if mutation and args.execute and args.offline_snapshot:
         raise RobotError('OFFLINE_EXECUTION_FORBIDDEN', '离线快照只能查询或预检，不用于正式下发。')
@@ -82,10 +83,13 @@ def dispatch(args, source=None, *, delivery_scope=None, prior_task_id=None):
             body = create_request_body(args.robot_id, args.task_type, args.name, params, args.priority, registry)
             path = '/api/v1/external/tasks'
             def check():
-                if source.client.config.get("voice_dispatch"):
+                if assigned_type or source.client.config.get("voice_dispatch"):
                     if hasattr(source, "invalidate_status"):
                         source.invalidate_status()
                     robot = source.robot(args.robot_id)
+                    if assigned_type and (robot.get('id') != args.robot_id or
+                                          not available(robot, args.task_type, (assigned_type,))):
+                        raise RobotError('ROBOT_UNAVAILABLE','所选机器人状态已变化，未下发。')
                     if (robot.get("workStatus") not in ("IDLE", "CHARGING") or robot.get("currentTaskId")
                             or robot.get("managementStatus") not in ("ONLINE", "ENABLED")):
                         raise RobotError("ROBOT_UNAVAILABLE", "设备未处于可接单的空闲或充电状态，本轮没有下发任务。")

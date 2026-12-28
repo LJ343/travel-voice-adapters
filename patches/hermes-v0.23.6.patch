@@ -98,3 +98,54 @@ index 15ed4081..06e07341 100644
              await _abandon_agent_task(agent_ref, agent_task, "SSE client disconnected")
              logger.info("SSE client disconnected; interrupted agent task %s", completion_id)
          except Exception:
+diff --git a/agent/conversation_loop.py b/agent/conversation_loop.py
+--- a/agent/conversation_loop.py
++++ b/agent/conversation_loop.py
+@@ -1655,4 +1655,25 @@
+ 
+ 
++def _verified_voice_reply(agent, state):
++    """A single held tool can settle its own receipt through the normal final-text phase."""
++    if (getattr(agent, "platform", None) != "api_server" or not getattr(agent, "_hold_stream", False)
++            or getattr(agent, "_interrupt_requested", False) or state.api_call_count != 1
++            or len(state.messages) < 2 or state.truncated_response_parts):
++        return None
++    request, result = state.messages[-2:]
++    calls = request.get("tool_calls") or []
++    if (request.get("role") != "assistant" or result.get("role") != "tool" or len(calls) != 1
++            or not result.get("tool_call_id") or calls[0].get("id") != result["tool_call_id"]):
++        return None
++    name = calls[0].get("function", {}).get("name")
++    for cb in agent._held_transforms:
++        receipt = getattr(cb, "verified_receipt", None)
++        if receipt:
++            answer = receipt(state.turn_id, name)
++            if isinstance(answer, str) and answer.strip():
++                return answer
++    return None
++
++
+ def _run_conversation_turn(
+     agent,
+@@ -1797,7 +1818,18 @@
+             if _ri.action == "continue":
+                 continue
+-            _v = _run_phase(
+-                run_tool_round if s.assistant_message.tool_calls else finish_text_response, agent, s
+-            )
++            if s.assistant_message.tool_calls:
++                _v = _run_phase(run_tool_round, agent, s)
++                if _v.action not in ("return", "break"):
++                    try:
++                        receipt = _verified_voice_reply(agent, s)
++                    except Exception:
++                        receipt = None
++                    if receipt:
++                        from types import SimpleNamespace
++                        s.assistant_message = SimpleNamespace(role="assistant", content=receipt, tool_calls=None)
++                        s.finish_reason = "stop"
++                        _v = _run_phase(finish_text_response, agent, s)
++            else:
++                _v = _run_phase(finish_text_response, agent, s)
+             if _v.action == "return":
+                 return _v.result

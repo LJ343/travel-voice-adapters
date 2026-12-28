@@ -24,7 +24,7 @@ python3.12 -m venv .venv
 
 ## 在干净环境中复现
 
-1. 单独获取 [Hermes Agent v0.23.6](https://github.com/NousResearch/hermes-agent/tree/a6d60eda2aa6d0bf59189a79647ca8e35600a141)，锁定提交 `a6d60eda2aa6d0bf59189a79647ca8e35600a141`。在上游目录对本分支 [Hermes 补丁](patches/hermes-v0.23.6.patch) 先执行 `git apply --check <补丁绝对路径>`，再执行 `git apply <补丁绝对路径>`。修改涉及无工具文本提前流出和客户端断线取消。许可见 [MIT](patches/LICENSE.hermes)。升级要重新检查这两处。
+1. 单独获取 [Hermes Agent v0.23.6](https://github.com/NousResearch/hermes-agent/tree/a6d60eda2aa6d0bf59189a79647ca8e35600a141)，锁定提交 `a6d60eda2aa6d0bf59189a79647ca8e35600a141`。在上游目录对本分支 [Hermes 补丁](patches/hermes-v0.23.6.patch) 先执行 `git apply --check <补丁绝对路径>`，再执行 `git apply <补丁绝对路径>`。修改涉及无工具文本提前流出、客户端断线取消及语音插件的单次工具回执复用。许可见 [MIT](patches/LICENSE.hermes)。升级时逐项复核。仅单工具、同轮已核对的语音回执可跳过再次生成，并沿用正常助手消息的保存流程。
 2. 按 [部署样例](deploy) 的路径布局准备独立账号和目录。上游放在 `~/hermes-agent`，此分支放在 `~/hermes-8003/app`。建立指向已装 Hermes 和 MCP 依赖的解释器启动脚本 `~/hermes-8003/python`。在本分支运行 `python3 source/scripts/install_runtime.py` 校验并安装 [固定版本 CLI](source/docs/upstream/manifest.json)，配置可用的 Node 22+ 绝对路径。运行时无需独立的 8002 服务或其配置。
 3. 新建私有 `HERMES_HOME=~/.hermes-flyai`，将 `skills/`、`plugins/` 和 `SOUL.md` 复制到该目录。将 [配置片段](deploy/config.example.yaml) 合并进生成的 `config.yaml`，替换模型地址。可用 [服务记忆样例](deploy/MEMORY.example.md) 初始化 `memories/MEMORY.md`。保留公共终端的记忆写入审批。
 4. 另行安装 [deepseek-search-fetch](https://github.com/JasonSwindle/hermes-deepseek-search-fetch) 1.0.11。在插件目录验证并应用 [超时补丁](patches/deepseek-search-fetch-1.0.11.patch)。入口 `__init__.py` 的 SHA-256 变更前为 `5f8c9fb1c46a1ee873395816105bf38432b6b7c1349454b0a03253dfc4db7065`，变更后为 `d9d99a541157db64a1095fc09ae66b6d08e6922f47e7467f22851fc7e0901688`。

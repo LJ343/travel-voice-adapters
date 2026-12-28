@@ -660,6 +660,8 @@ def _device_warning(submission, task_text, robot_name, observed_task):
             return None
         if observed_task.get('status') in ('EXECUTING', 'COMPLETED'):
             return None
+        if robot.get('type') == 'DELIVERY' and not robot.get('currentTaskId'):
+            return None
         return robot_name + '本次查询显示正在充电，新任务可能等待或后续失败。'
     if work and work != 'IDLE' and not observed_task.get('status'):
         state = DEVICE_STATUS.get(work)
