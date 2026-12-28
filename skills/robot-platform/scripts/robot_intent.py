@@ -48,7 +48,7 @@ _DELIVERY_FOLLOWUP = re.compile(
     rf'[，,：:、]?的?)?(?P<action>.+)'
 )
 _BAGGAGE_CALL = re.compile(
-    r'(?:请|麻烦)?(?:帮我)?(?:让|叫|呼叫)?(?P<robot>行[李你疑]机器人)'
+    r'(?:请|麻烦)?(?:帮我)?(?:让|叫|呼叫)?(?:行(?=行李机器人))?(?P<robot>行[李你疑]机器人)'
     r'(?:接下来)?(?:前往|返回|来到|回到|去|来|到|回)(?P<target>[\w#-]{1,64})'
 )
 _DELIVERY_CALL = re.compile(
@@ -60,6 +60,14 @@ _ASR_DELIVERY_NAME = re.compile(
     rf'^(?:请|麻烦)?(?:帮我|给我)?(?:让|叫|安排)?配送(?:机群|寄信|机信)(?P<number>{ROBOT_NUMBER}号?)'
 )
 _DELIVERY_CARGO = r'[一二两三四五六七八九十百0-9]+[份个件袋盒箱杯瓶台部][\u4e00-\u9fffA-Za-z0-9]{1,12}?'
+_PICKUP_ROUTE = (
+    r'(?P<pickup>[\w#·-]{1,40}?)(?:取|拿|领取)(?:餐品?|货物?|件|包裹|物品|东西)'
+    r'(?:后)?[，,]?(?:然后再?|再|接着)?(?:配送|送)(?:到|往|至|去)(?P<destination>[\w#·-]{1,40})'
+)
+_PICKUP_DELIVERY = re.compile(
+    rf'(?:请|麻烦)?(?:帮我|给我)?(?:让|叫|安排)?(?P<robot>{_DELIVERY_NAME})[，,、]?(?:在|从|去|到|前往)'
+    + _PICKUP_ROUTE
+)
 _REMOTE_DELIVERY = re.compile(
     rf'(?:请|麻烦)?(?:帮我|给我)?(?:让|叫|安排)?(?P<robot>{_DELIVERY_NAME})[，,、]?(?:给我|帮我)?从'
     rf'(?P<pickup>[\w#-]{{1,40}}?)(?:给我|帮我)?(?:取{_DELIVERY_CARGO}[，,]?)?'
@@ -315,6 +323,11 @@ def delivery_followup(text):
     if not isinstance(text, str) or len(text) > 100:
         return None
     value = re.sub(r'\s+', '', text).rstrip('。！!')
+    status = re.fullmatch(
+        rf'(?:请)?(?:帮我)?(?:查一下|查查|查|查询|查看|看看)?(?P<robot>{_DELIVERY_NAME})的?'
+        r'(?:当前|现在)?(?:配送)?任务(?:状态|进度)(?:怎么样|如何)?[？?]?', value)
+    if status:
+        return status['robot'], 'STATUS'
     match = _DELIVERY_FOLLOWUP.fullmatch(value)
     if not match:
         return None
@@ -434,8 +447,14 @@ def simple_remote_delivery(text):
     value = re.sub(r'\s+', '', text).rstrip('。！!')
     if any(check(value) for check in (_future, _preview, _query_only, _negated_operation, _unsupported_text)):
         return None
-    match = _REMOTE_DELIVERY.fullmatch(value)
+    match = _PICKUP_DELIVERY.fullmatch(value)
     if match:
+        if match['pickup'] == match['destination'] or any(
+                _ORDERED_DELIVERY_CONSTRAINT.search(match[key]) or re.search(
+                    r'取消|不|别|先|等我|等到|模拟|假设|送到|取餐后|机器人', match[key])
+                for key in ('pickup', 'destination')):
+            return None
+    elif match := _REMOTE_DELIVERY.fullmatch(value):
         if re.search(r'完成后|然后|直到|才能|之后|之前|再(?:送|去|回|取)|并且|开[舱仓]|关[舱仓]|确认'
                      r'|优先|加急|紧急|必须|[吗呢么]$', value):
             return None

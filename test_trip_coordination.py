@@ -16,6 +16,10 @@ class Coordination(unittest.IsolatedAsyncioTestCase):
                             ("所有酒店都列出来",8),("四家酒店",4)]:
             self.assertEqual(len(rules.place_candidates("search_hotel", text, {}, items)),count)
 
+    def test_activity_is_not_a_city(self):
+        self.assertIsNone(policy.short_reply("我想去游泳", []))
+        self.assertIn("活动", policy.read_turn("outing", "我想去游泳")["context"])
+
     def test_fast_reply(self):
         request = policy.fast_trip_policy("高铁和坐飞机哪个更快",["我想去广州"])
         self.assertFalse(request.required_tool)

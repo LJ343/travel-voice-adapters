@@ -58,6 +58,8 @@ class DeliveryPointQuestion(Clarify):
         self.slot = slot
         self.robot_id = robot['id']
         self.robot_name = robot.get('name') or self.robot_id
+        self.names = [item['name'] for item in catalog.get('options', [])
+                      if isinstance(item, dict) and isinstance(item.get('name'), str)]
         self.choices = [item[key] for item in catalog.get('options', []) if isinstance(item, dict)
                         for key in ('name', 'id') if isinstance(item.get(key), str)]
 
@@ -900,7 +902,7 @@ def run_prepared(prepared, source, context, clock, delivery_scope):
 
 
 def handle_fast_task(task, *, parser=None, source=None, client_config=None, parser_config=None,
-                     state_dir=None, clock=None):
+                     state_dir=None, clock=None, voice_delivery=None):
     """Process trusted SDK task or decline with the original request intact."""
     started = time.monotonic()
     payload = task.get('payload') or {}
@@ -1014,6 +1016,14 @@ def handle_fast_task(task, *, parser=None, source=None, client_config=None, pars
             else:
                 parse_started = time.monotonic()
                 model_calls = 0
+                # Native voice drafts are single-use and session-bound outside the
+                # durable task journal. Never revive one after an intervening turn.
+                voice = voice_delivery is not None
+                route = (voice_delivery or {}).get('route')
+                previous = (voice_delivery or {}).get('previous')
+                if voice and (not previous or context.get('voice_pending_turn') != digest(previous) or route):
+                    context.pop('name_correction', None)
+                    context.pop('pending', None)
                 pending_name = context.pop('name_correction', None)
                 saved_point = context.get('pending') or {}
                 if 'point_slot' in saved_point:
@@ -1023,6 +1033,8 @@ def handle_fast_task(task, *, parser=None, source=None, client_config=None, pars
                 if pending_name or saved_point:
                     journal.context(key, context)
                 def noted(answer, kind='clarification', **extra):
+                    if voice and (context.get('name_correction') or context.get('pending')):
+                        context['voice_pending_turn'] = turn_key
                     result = _final(answer, kind, ok=kind != 'error', **extra)
                     result['metrics'] = {'model_calls': model_calls, 'get_calls': platform.get_calls if platform else 0,
                                          'elapsed_s': round(time.monotonic() - started, 3)}
@@ -1077,7 +1089,7 @@ def handle_fast_task(task, *, parser=None, source=None, client_config=None, pars
                 door = robot_intent.independent_door(preview_body or original) if parser is None else None
                 point_answer = _point_reply(saved_point, original) if saved_point else None
                 previous_delivery = context.get('delivery_task') or {}
-                if (not point_answer and not context.get('pending') and not pending_name
+                if (not route and not point_answer and not context.get('pending') and not pending_name
                         and previous_delivery and previous_delivery == context.get('last_task')
                         and (_option_alias_key(brief) or brief in ('取餐点', '取餐口'))):
                     return noted('点位需要说明用途\n已听到“' + brief + '”。上一笔配送已受理；'
@@ -1086,8 +1098,14 @@ def handle_fast_task(task, *, parser=None, source=None, client_config=None, pars
                 baggage_call = robot_intent.baggage_call(original) if parser is None else None
                 contacts = robot_intent.delivery_contacts(original) if parser is None else None
                 delivery_plan = robot_intent.direct_delivery_plan(original) if parser is None else None
+                if route:
+                    delivery_plan = {'supported': True, 'mode': 'execute', 'operations': [
+                        {'kind':'create', 'action':'delivery', **{k:route[k] for k in ('robot','pickup','destination')}}]}
+                    followup = baggage_call = contacts = door = None
                 corrected_name = robot_intent.bare_delivery_name(original) if parser is None else None
                 heard_plan = robot_intent.misheard_delivery(original) if parser is None else None
+                if route:
+                    corrected_name = heard_plan = None
                 if context.get('uncertain') and (delivery_plan and delivery_plan['mode'] == 'execute'
                         or (door and not preview_body) or point_answer or contacts or baggage_call or corrected_name or heard_plan
                         or followup and followup[1] != 'STATUS'):
@@ -1207,16 +1225,44 @@ def handle_fast_task(task, *, parser=None, source=None, client_config=None, pars
                     return decline('readonly_intent_conflict')
                 platform = platform or InvocationPlatform(source or Platform(ApiClient(config)))
                 try:
+                    voice_route = (voice and delivery_plan and delivery_plan['mode'] == 'execute'
+                                   and delivery_plan['operations'][0]['action'] == 'delivery')
                     if delivery_plan or point_answer:
                         op = plan['operations'][0]
-                        if resolve_robot(platform, op['robot']).get('type') != 'DELIVERY':
+                        device = resolve_robot(platform, op['robot'])
+                        if route and route.get('robot_ids') and device['id'] not in route['robot_ids']:
+                            return noted('设备与刚才的选择不符，请重新说明配送任务。未下发。')
+                        if device.get('type') != 'DELIVERY':
                             return noted('机器人类型需要确认\n当前设备类型与所说的配送机器人不一致，请核对设备全名。')
                     prepared = prepare_operations(plan,platform,'robot-fast:'+key+':'+turn_key,folder,context,original or text)
+                    if route:
+                        entry = prepared[0]
+                        argv = entry['argv']
+                        binding = [device['id'], entry['task_text'], argv[argv.index('--parameters-json') + 1]]
+                        if not voice_delivery.get('confirm') or route.get('binding') != binding:
+                            prompt = entry['task_text'] + '。'
+                            if route.get('cargo'):
+                                prompt += '物品需人工装入。'
+                            prompt += '请说“确认配送”。'
+                            return noted(prompt, voice_draft={**op, 'binding':binding, 'prompt':prompt,
+                                         'robot_ids':[device['id']], 'cargo':route.get('cargo')})
                 except Fallback:
                     return decline('unsupported_operation_or_fields')
                 except DeliveryPointQuestion as question:
                     if len(plan['operations']) != 1:
                         return noted(question.title + '\n' + question.message)
+                    if voice_route:
+                        role = '取货点' if question.slot == 'pickup' else '送达点'
+                        heard = op[question.slot]
+                        close = [x for x in question.names if len(x) == len(heard) >= 3
+                                 and sum(a != b for a, b in zip(x, heard)) == 1]
+                        if len(close) == 1 and heard not in question.names:
+                            prompt = f'听到“{heard}”，目录里有“{close[0]}”。请说{role}全名。'
+                        else:
+                            prompt = question.message + ' 请只说正确的' + role + '。'
+                        return noted(prompt, voice_draft={**op, 'robot_ids':[question.robot_id],
+                                     'choices':question.choices, 'slot':question.slot,
+                                     'cargo':(route or {}).get('cargo'), 'prompt':prompt})
                     context['current'] = {'robot': question.robot_name}
                     context['pending'] = {'request': (saved_point.get('request') if point_answer else original) or text,
                         'plan': plan, 'point_slot': question.slot, 'robot_id': question.robot_id,
@@ -1228,6 +1274,9 @@ def handle_fast_task(task, *, parser=None, source=None, client_config=None, pars
                     # by a short answer such as a point name or a grab quantity.
                     if question.title == '机器人名称需要确认':
                         context.pop('current', None)
+                    if question.matching_ids and voice_route:
+                        return noted(question.message, voice_draft={**op, 'robot_ids':question.matching_ids,
+                                     'need_device':True, 'cargo':(route or {}).get('cargo'), 'prompt':question.message})
                     if question.matching_ids and delivery_plan:
                         context.pop('pending', None)
                         context['name_correction'] = {'plan': plan, 'robot_ids': question.matching_ids,

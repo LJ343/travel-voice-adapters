@@ -158,9 +158,6 @@ def short_reply(latest, previous):
     if ORIGIN_REPLY.fullmatch(latest) and all(UNSCOPED_COMPARISON.fullmatch(text) or ORIGIN_REPLY.fullmatch(text)
                                              for text in previous):
         return "从嘉兴出发，您想去哪个城市？"
-    if (match := DESTINATION.fullmatch(latest)) and not EXPLICIT_QUERY.search(latest):
-        if not previous or not SHORT_MODE.fullmatch(previous[-1]):
-            return f"去{match['city']}，您想坐飞机、高铁，还是让我帮您比较一下？"
 
 
 def recent_fast_request(request, previous):
@@ -401,6 +398,9 @@ def read_turn(turn_id="", user_message=None, conversation_history=(), **_):
     if reply:
         policy = TurnReply(reply)
         context = f"这一轮只需简短回答：{reply}"
+    elif DESTINATION.fullmatch(latest) and not EXPLICIT_QUERY.search(latest):
+        return {"context":"先辨别本句说的是活动、地点还是跨城目的地。活动按需求回应，地点不清只问地点。"
+                "确定是跨城目的地时再问出行方式，已选方式但缺日期时只问日期。"}
     elif policy := fast_trip_policy(latest, previous):
         context = (f"沿用用户明确提供的起点和目的地，只调用 {FAST_TRIP_TOOL} 取得一个本轮方案。"
                    if policy.required_tool else f"这一轮只需简短回答：{policy.text}")

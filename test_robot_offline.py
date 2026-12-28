@@ -53,19 +53,23 @@ class RobotOffline(unittest.TestCase):
         robot = dict(id="mock-bag",name="行李机器人",type="BAGGAGE_TRANSPORT",onlineStatus="ONLINE",
                      managementStatus="ONLINE",workStatus="IDLE",currentTaskId=None,supportedTaskTypes=["CALL"])
         options = dict(robotId=robot["id"],taskType="CALL",options=[dict(id="point-a",name="示例台")])
+        fleet = [robot] + [dict(robot, id=f"courier-{i}", name=f"配送机器人{i}", type="DELIVERY",
+                                supportedTaskTypes=["DELIVERY"]) for i in (1, 2)]
+        points = [dict(id="start",name="样本商店"), dict(id="end",name="示例大厅")]
         def respond(req, **kwargs):
             if req.method == "POST":
                 body = json.loads(req.data)
                 posted.append(body)
                 data = dict(platformTaskId="mock-task",commandId=body["commandId"],status="CREATED")
             elif "/task-options" in req.full_url:
-                data = options
+                rid = req.full_url.split("/robots/")[1].split("/")[0]
+                data = options if rid == "mock-bag" else dict(robotId=rid,taskType="DELIVERY",options=points)
             elif req.full_url.endswith("/tasks/mock-task"):
-                data = dict(platformTaskId="mock-task",robotId=robot["id"],status="EXECUTING",taskType="CALL",allowedActions=[])
+                data = dict(platformTaskId="mock-task",robotId=posted[-1]["robotId"],status="EXECUTING",taskType=posted[-1]["taskType"],allowedActions=[])
             elif req.full_url.endswith("/robots"):
-                data = [robot]
-            elif req.full_url.endswith("/mock-bag"):
-                data = robot
+                data = fleet
+            elif "/robots/" in req.full_url:
+                data = next(r for r in fleet if req.full_url.endswith("/" + r["id"]))
             else:
                 raise AssertionError("unexpected mock request")
             result = io.BytesIO(json.dumps(data).encode())
@@ -83,12 +87,14 @@ class RobotOffline(unittest.TestCase):
             profile.write_text("{}")
             plugin.register_robot(Context(),production=True)
 
-            def ask(text):
-                session, turn = str(uuid4()), str(uuid4())
+            def ask(text, session=None):
+                session, turn = session or str(uuid4()), str(uuid4())
                 hooks["pre_llm_call"](session_id=session,turn_id=turn,user_message=text)
                 out = json.loads(hooks["tool"]({},session_id=session))
                 self.assertFalse(json.loads(hooks["tool"]({},session_id=session))["ok"])
-                self.assertEqual(hooks["transform_llm_output"](turn_id=turn), out["answer"])
+                rendered = hooks["transform_llm_output"](turn_id=turn)
+                if not out.get("out_of_scope"):
+                    self.assertEqual(rendered, out["answer"])
                 return out
             request = "让行李机器人前往示例台"
             self.assertFalse(ask(request)["real_dispatches"])
@@ -108,4 +114,85 @@ class RobotOffline(unittest.TestCase):
             self.assertEqual(len(posted),1)
             self.assertEqual(posted[0]["parameters"],{"targetPointId":"point-a"})
             self.assertEqual(posted[0]["taskType"],"CALL")
-            self.assertIn("mock-task",result["answer"])
+            self.assertNotIn("mock-task",result["answer"])
+            self.assertIn("执行中",result["answer"])
+            self.assertIn("mock-task",(home/"robot-native/tool-trace.jsonl").read_text())
+            self.assertEqual(ask("让行行李机器人去示例台")["real_dispatches"], 1)
+            posted.clear()
+
+            for ordinary in ("到哪儿了", "到了吗", "我要喝水", "给我送餐", "确认配送"):
+                unrelated = str(uuid4())
+                self.assertIsNone(hooks["pre_llm_call"](session_id=unrelated,turn_id=unrelated,user_message=ordinary))
+                self.assertIsNone(hooks["transform_llm_output"](turn_id=unrelated))
+
+            # The missing-field turn should only produce a short reply. The
+            # next turn must still see the device without a tool round trip.
+            transform = hooks["transform_llm_output"]
+            for text in ("要配送机器人一","给我送餐"):
+                turn = str(uuid4())
+                hooks["pre_llm_call"](session_id="quick",turn_id=turn,user_message=text)
+                payload = {"tools":[{"function":{"name":"robot_platform_dispatch"}}], "tool_choice":"auto"}
+                transform.prepare_voice_request(turn,text,payload)
+                self.assertEqual(payload,{})
+                self.assertIn("配送机器人一",transform(turn_id=turn))
+            self.assertIn("确认配送",ask("样本商店送到示例大厅","quick")["answer"])
+            self.assertFalse(posted)
+            route = "让配送机器人在临时站取件再送到示例大厅"
+            self.assertIn("多台",ask(route, "one")["answer"])
+            self.assertIn("取货点",ask("配送机器人一", "one")["answer"])
+            self.assertTrue(ask("样本商店","other")["out_of_scope"])
+            self.assertIn("确认配送",ask("样本商店","one")["answer"])
+            self.assertIn("确认配送",ask("是的","one")["answer"])
+            self.assertFalse(posted)
+            self.assertEqual(ask("确认配送","one")["real_dispatches"],1)
+            self.assertEqual(posted[0]["robotId"],"courier-1")
+            self.assertEqual(posted[0]["parameters"],dict(deliveryMode="REMOTE",pickupPointId="start",
+                                                          destinationPointId="end",loadingCode="",unloadingCode=""))
+            self.assertTrue(ask("确认配送","one")["out_of_scope"])
+            for _ in range(2):
+                result = ask("查配送机器人一的任务状态","one")
+                self.assertIn("任务",result["answer"])
+                self.assertIn("执行中",result["answer"])
+            self.assertEqual(len(posted),1)
+            posted.clear()
+
+            for msg in ["要配送机器人2","给我送货","让配送机器人二给我送盒牛奶"]:
+                self.assertEqual(ask(msg,"two")["real_platform_calls"],0)
+            self.assertIn("样本商店",ask("样本商点送到示例大厅","two")["answer"])
+            self.assertIn("取货点",ask("是的","two")["answer"])
+            self.assertIn("确认配送",ask("样本商店","two")["answer"])
+            with patch.dict(points[0],id="changed"):
+                self.assertIn("确认配送",ask("确认配送","two")["answer"])
+            with patch.dict(fleet[2],onlineStatus="OFFLINE"):
+                self.assertEqual(ask("确认配送","two")["real_dispatches"],0)
+            self.assertFalse(posted)
+
+            for interrupt in ("不要了","今天天气","离线模拟：查询所有机器人状态"):
+                ask(route,"three")
+                ask("二号","three")
+                hooks["pre_llm_call"](session_id="three",turn_id=str(uuid4()),user_message=interrupt)
+                self.assertTrue(ask("样本商店","three")["out_of_scope"])
+            ask(route,"three")
+            ask("配送机器人1","three")
+            with patch.object(plugin.time,"monotonic",return_value=plugin.time.monotonic()+120):
+                self.assertTrue(ask("样本商店","three")["out_of_scope"])
+            self.assertFalse(posted)
+            direct = "让配送机器人二在样本商店取餐送到示例大厅"
+            for prefix in ("不要","预检：","明天","假设"):
+                self.assertEqual(ask(prefix+direct)["real_dispatches"],0)
+            self.assertFalse(posted)
+            self.assertEqual(ask(direct)["real_dispatches"],1)
+            self.assertEqual(posted[0]["robotId"],"courier-2")
+            self.assertEqual(len(posted),1)
+
+    def test_receipt_safety(self):
+        path = Path(__file__).resolve().parent / "plugins/robot-platform/robot_tool.py"
+        spec = importlib.util.spec_from_file_location("robot_receipt", path)
+        plugin = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(plugin)
+        receipt = "配送任务已完成\n类型\n任务\n设备\n任务状态：COMPLETED（已完成）\n必要提醒：请确认取货。\n编号\n命令\n来源\n时间"
+        result = dict(answer=receipt, result_type="execution", ok=True, records=[dict(ok=True, submitted=True)])
+        self.assertEqual(plugin.voice_answer(result),"配送任务已完成。请确认取货。")
+        for override in (dict(ok=False),dict(records=[dict(ok=True, submitted=None)]),
+                         dict(records=result["records"]*2),dict(result_type="query")):
+            self.assertEqual(plugin.voice_answer({**result,**override}),receipt)

@@ -23,6 +23,23 @@ SCHEMA = {
 }
 
 
+def voice_answer(result):
+    """Shorten a single verified platform receipt only. Keep the journal unchanged."""
+    answer = result.get("answer") or "本轮未下发。请说明机器人要做什么，配送请说取货点和送达点。"
+    records = result.get("records") or []
+    if result.get("result_type") != "execution" or not result.get("ok") or len(records) != 1:
+        return answer
+    record = records[0]
+    lines = answer.splitlines()
+    if (record.get("submitted") is not True or not record.get("ok") or len(lines) != 10
+            or not lines[4].startswith(("任务状态：CREATED（", "任务状态：DISPATCHING（", "任务状态：EXECUTING（",
+                                        "任务状态：COMPLETED（", "任务状态：ACCEPTED（"))
+            or not lines[5].startswith("必要提醒：")):
+        return answer
+    notice = lines[5].removeprefix("必要提醒：")
+    return lines[0] + "。" + (notice if notice != "无" else "")
+
+
 class FixtureClient:
     base_url = "https://offline.invalid"
     config = {"application_code": "hermes-robot-simulation", "state_namespace": "dialog-fixtures"}
@@ -49,6 +66,8 @@ def register_robot(ctx, *, production):
         from robot_fastpath import handle_fast_task
         from robot_intent import ParserConfig, _future, _query_only, _preview, _negated_operation, _unsupported_text
         from task_service import SnapshotPlatform
+        from voice_delivery import advance
+        from robot_intent import baggage_call, direct_delivery_plan, delivery_followup
     finally:
         sys.path.remove(scripts)
 
@@ -57,6 +76,8 @@ def register_robot(ctx, *, production):
     lock = RLock()
     turns = OrderedDict()
     confirmed_replies = OrderedDict()
+    sessions = OrderedDict()
+    focused = set()
 
     def log(stage, **fields):
         path = data_root / "tool-trace.jsonl"
@@ -65,13 +86,45 @@ def register_robot(ctx, *, production):
         with path.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps({"time_utc": time.time(), "stage": stage, **fields}, ensure_ascii=False) + "\n")
 
+    def hold_reply(turn_id, answer):
+        with lock:
+            confirmed_replies[turn_id] = answer
+            confirmed_replies.move_to_end(turn_id)
+            if len(confirmed_replies) > 256:
+                confirmed_replies.popitem(last=False)
+
     def remember(session_id=None, turn_id=None, user_message=None, **_):
-        if session_id and turn_id and isinstance(user_message, str):
-            with lock:
-                turns[session_id] = (turn_id, user_message)
-                turns.move_to_end(session_id)
-                if len(turns) > 256:
-                    turns.popitem(last=False)
+        if not session_id or not turn_id or not isinstance(user_message, str):
+            return
+        sim = not production or bool(SIMULATION_PREFIX.match(user_message)) or (home / ".robot-simulation-only").exists()
+        text = SIMULATION_PREFIX.sub("", user_message, count=1) if sim else user_message
+        with lock:
+            previous = sessions.pop(session_id, {})
+            now = time.monotonic()
+            if previous.get("turn") == turn_id:
+                sessions[session_id] = previous
+                return
+            adjacent = previous.get("sim") == sim and now < previous.get("until", 0)
+            draft = previous.get("draft") if adjacent else None
+            step = advance(text, draft) or {}
+            state = dict(turn=turn_id, sim=sim, until=now + 90, draft=step.get("draft"))
+            sessions[session_id] = state
+            turns[session_id] = (turn_id, user_message, step, sim, previous.get("turn") if adjacent else None)
+            turns.move_to_end(session_id)
+            if len(sessions) > 256:
+                expired, old = sessions.popitem(last=False)
+                turns.pop(expired, None)
+                focused.discard(old["turn"])
+            focused.discard(previous.get("turn"))
+            if step.get("ask"):
+                # No tool, network read or execution is needed for missing fields.
+                hold_reply(turn_id, ("离线模拟。 " if sim else "") + step["ask"])
+                return {"context":"配送信息待补充。只简短追问缺项，不调用工具，不承诺已提交。"}
+            if step or (ROBOT_DOMAIN.search(text) and (
+                    baggage_call(text) or direct_delivery_plan(text) or delivery_followup(text))):
+                focused.add(turn_id)
+                return {"context":"本轮为机器人单项请求或本会话的补充。直接调用 robot_platform_dispatch 一次，"
+                        "参数为空对象，无需先读文档。只用本轮工具结果简短回复。"}
 
     class FixturePlatform(SnapshotPlatform):
         client = FixtureClient()
@@ -143,7 +196,7 @@ def register_robot(ctx, *, production):
             turn = turns.get(session_id)
             if not turn or args or (turn_id and turn_id != turn[0]):
                 return json.dumps({"ok": False, "real_dispatches": 0, "answer": "无法核对本轮用户原话，未提交。"}, ensure_ascii=False)
-            turn_id, original = turns.pop(session_id)
+            turn_id, original, step, expected_sim, previous = turns.pop(session_id)
         simulated = not production or bool(SIMULATION_PREFIX.match(original)) or (home / ".robot-simulation-only").exists()
         text = SIMULATION_PREFIX.sub("", original, count=1) if simulated else original
         counts = {"real_dispatches": 0, "real_platform_calls": 0}
@@ -166,13 +219,16 @@ def register_robot(ctx, *, production):
         def record(stage, **fields):
             log(stage, session_id=session_id, turn_id=turn_id, **fields)
 
-        if production and not simulated and not ROBOT_DOMAIN.search(text):
+        if expected_sim != simulated or (not step and production and not simulated and not ROBOT_DOMAIN.search(text)):
+            record("native_tool_skip", reason="no_matching_voice_context", simulation=simulated)
             return json.dumps({"ok": False, "out_of_scope": True,
                                "answer": "当前原话没有指定机器人业务，请按本轮问题选择相应工具。"}, ensure_ascii=False)
         record("native_tool_call", tool=TOOL, arguments=args, user_message=original,
                normalized_text=text, simulation=simulated)
         profile = home / "robot-native.json"
-        if not simulated and not profile.is_file():
+        if step.get("ask"):
+            result = {"ok":True, "result_type":"clarification", "answer":step["ask"], "voice_draft":step["draft"]}
+        elif not simulated and not profile.is_file():
             result = {"result_type": "unavailable", "ok": False,
                       "answer": "机器人 Skill 已启用，真实平台的授权尚未配置。可以加上“离线模拟：”体验。"}
         elif _future(text) and not _query_only(text):
@@ -206,19 +262,20 @@ def register_robot(ctx, *, production):
             result = handle_fast_task(
                 {"payload": {"request": text}, "session_key": session_id,
                  "execution_context": {"source_channel": "test" if simulated else "voice", "idempotency_key": turn_id}},
-                source=source, parser_config=parser_config,
+                source=source, parser_config=parser_config, voice_delivery={**step, "previous":previous},
                 state_dir=state_dir, clock=lambda: datetime.now(ZoneInfo("Asia/Shanghai")),
             )
-        answer = result.get("answer") or "本轮未下发。请明确要操作的设备和点位。"
+        answer = voice_answer(result)
+        with lock:
+            current = sessions.get(session_id)
+            if current and current["turn"] == turn_id:
+                current["draft"] = result.get("voice_draft")
         output = {"simulation": simulated, **counts, "ok": result.get("ok") is True,
                   "result_type": result.get("result_type", "clarification"),
                   "answer": ("离线模拟。 " if simulated else "") + answer}
-        with lock:
-            confirmed_replies[turn_id] = output["answer"]
-            confirmed_replies.move_to_end(turn_id)
-            if len(confirmed_replies) > 256:
-                confirmed_replies.popitem(last=False)
-        record("native_tool_result", result=output, elapsed_s=round(time.monotonic() - start, 3))
+        hold_reply(turn_id, output["answer"])
+        record("native_tool_result", result=output, metrics=result.get("metrics"),
+               reason=(result.get("diagnostic") or {}).get("reason"), elapsed_s=round(time.monotonic() - start, 3))
         return json.dumps(output, ensure_ascii=False)
 
     def final_reply(turn_id=None, **_):
@@ -226,18 +283,35 @@ def register_robot(ctx, *, production):
             for session, item in list(turns.items()):
                 if item[0] == turn_id:
                     turns.pop(session)
+            focused.discard(turn_id)
             return confirmed_replies.pop(turn_id, None)
 
     # Opt in exclusively for the tool-free text path agreed by every reply transform.
     def allow_text_stream(turn_id, text):
-        return (isinstance(text,str) and not ROBOT_DOMAIN.search(text) and not SIMULATION_PREFIX.match(text)
-                and turn_id not in confirmed_replies and (turn_id,text) in tuple(turns.values()))
+        with lock:
+            return (isinstance(text,str) and not ROBOT_DOMAIN.search(text) and not SIMULATION_PREFIX.match(text)
+                    and turn_id not in confirmed_replies and turn_id not in focused
+                    and any(item[:2] == (turn_id,text) for item in turns.values()))
+
+    def prepare_voice_request(turn_id, text, payload):
+        with lock:
+            done = turn_id in confirmed_replies
+            single = turn_id in focused
+        if done:
+            for key in ("tools", "tool_choice", "parallel_tool_calls", "functions", "function_call"):
+                payload.pop(key, None)
+        elif single:
+            selected = [t for t in payload.get("tools") or [] if (t.get("function") or {}).get("name") == TOOL]
+            if selected:
+                payload["tools"] = selected
+
+    final_reply.prepare_voice_request = prepare_voice_request
 
     final_reply.allow_text_stream = allow_text_stream
     ctx.register_hook("pre_llm_call", remember)
     ctx.register_hook("transform_llm_output", final_reply, hold_stream=True)
     schema = {**SCHEMA, "description": (
         "机器人专用工具。查询状态、电量、点位、任务、参数预检、召唤到点、配送、清扫、转运及任务控制。"
-        "读取本轮原话。参数传空对象，只调用一次。离线模拟用样本，真实调度须明确指令并通过平台权限和设备状态校验。"
+        "含同会话补充设备、物品和路线。直接调用，无需先读技能文档。读取本轮原话，参数传空对象，只调用一次。离线模拟用样本，真实调度须明确指令并通过平台权限和设备状态校验。"
     )} if production else SCHEMA
     ctx.register_tool(name=TOOL, toolset="robot-platform", schema=schema, handler=dispatch)
