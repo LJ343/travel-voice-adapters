@@ -24,16 +24,29 @@ def advance(text, previous):
     if re.search(r'模拟|演示|测试|假设|如果|翻译|复述|举例|[吗么呢？?]$|取消|别送|不要', value):
         return
     old = previous or {}
+    if old.get('check_intent') and (_ACK.fullmatch(value) or re.fullmatch(
+            r'(?:我)?(?:要|需要)|(?:请|让|要|需要)?(?:机器人)?(?:送|配送|送来|送过来|送一下)', value)):
+        prompt = '从哪里取，送到哪里？'
+        return dict(ask=prompt, draft=dict(robot=old['robot'], cargo='物品', prompt=prompt))
     if old and _ACK.fullmatch(value):
         return dict(ask=old['prompt'], draft=old)
-    if old.get('binding') and _CONFIRM.fullmatch(value):
-        return dict(route=old, confirm=True)
+    if _CONFIRM.fullmatch(value):
+        if old.get('binding'):
+            return dict(route=old, confirm=True)
+        return dict(ask='当前没有已核对的配送路线，未下发。', draft=None)
     if old.get('slot') and (point := _point_reply(old, value)):
         return dict(route={**old, old['slot']:point})
     if old.get('need_device') and (number := re.fullmatch(rf'第?({intent.ROBOT_NUMBER})(?:号|台)?', value)):
         return dict(route={**old, 'robot':'配送机器人' + number[1]})
     device = _DEVICE.match(value)
     robot = device['robot'] if device else old.get('robot')
+    # A personal wish does not authorize reusing either point or a prior confirmation.
+    if (not device and re.fullmatch(r'(?:我|我们)?(?:想要|想|要|想去|打算)?(?:吃|喝)[\u4e00-\u9fff]{1,8}', value)
+            and not re.search(r'附近|周边|哪|推荐|多少|价格|怎么样|好不好|不用|不要|不想|餐厅|饭店|地址|路线|怎么|配送|机器人|送到|点餐|外卖|查询', value)):
+        if not robot:
+            return dict(converse=True)
+        prompt = '您是想让机器人配送吗？'
+        return dict(ask=prompt, draft=dict(robot=robot, check_intent=True, prompt=prompt))
     if not robot:
         return
     rest = value[device.end():] if device else value
@@ -49,10 +62,6 @@ def advance(text, previous):
         return dict(ask=prompt, draft=dict(robot=robot, cargo=cargo['cargo'], prompt=prompt))
     if device or not old.get('cargo'):
         return
-    # A change of item is conversational context only. Never infer a purchase.
-    if re.fullmatch(r'我(?:想|要|想要)(?:吃|喝)[\u4e00-\u9fff]{1,8}', value):
-        prompt = '需要配送的话，请说取货点和送达点。物品需要有人装入。'
-        return dict(ask=prompt, draft=dict(robot=robot, cargo='物品', prompt=prompt))
     route = _ROUTE.fullmatch(value) or re.fullmatch(r'(?:从|在|到|去)?' + intent._PICKUP_ROUTE, value)
     if route and not any(intent._ORDERED_DELIVERY_CONSTRAINT.search(x) for x in route.groups()):
         return dict(route=dict(robot=robot, cargo=old['cargo'], **route.groupdict()))

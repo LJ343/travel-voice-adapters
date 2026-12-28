@@ -1258,6 +1258,9 @@ def handle_fast_task(task, *, parser=None, source=None, client_config=None, pars
                                  and sum(a != b for a, b in zip(x, heard)) == 1]
                         if len(close) == 1 and heard not in question.names:
                             prompt = f'听到“{heard}”，目录里有“{close[0]}”。请说{role}全名。'
+                        elif heard not in question.names and question.names:
+                            # Keep the full catalogue for matching, not the spoken list.
+                            prompt = f'目录里没有“{heard}”。请说具体的{role}名称。'
                         else:
                             prompt = question.message + ' 请只说正确的' + role + '。'
                         return noted(prompt, voice_draft={**op, 'robot_ids':[question.robot_id],

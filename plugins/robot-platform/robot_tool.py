@@ -116,6 +116,9 @@ def register_robot(ctx, *, production):
                 turns.pop(expired, None)
                 focused.discard(old["turn"])
             focused.discard(previous.get("turn"))
+            if step.get("converse"):
+                return {"context":"本轮只表达个人需求，并未指定操作。按聊天语境自然简短回应，"
+                        "若意图不清用一句话问想找附近的店还是想让机器人配送。不要自行查询或调度。"}
             if step.get("ask"):
                 # No tool, network read or execution is needed for missing fields.
                 hold_reply(turn_id, ("离线模拟。 " if sim else "") + step["ask"])
@@ -219,7 +222,8 @@ def register_robot(ctx, *, production):
         def record(stage, **fields):
             log(stage, session_id=session_id, turn_id=turn_id, **fields)
 
-        if expected_sim != simulated or (not step and production and not simulated and not ROBOT_DOMAIN.search(text)):
+        if (expected_sim != simulated or step.get("converse") or
+                (not step and production and not simulated and not ROBOT_DOMAIN.search(text))):
             record("native_tool_skip", reason="no_matching_voice_context", simulation=simulated)
             return json.dumps({"ok": False, "out_of_scope": True,
                                "answer": "当前原话没有指定机器人业务，请按本轮问题选择相应工具。"}, ensure_ascii=False)
@@ -227,7 +231,7 @@ def register_robot(ctx, *, production):
                normalized_text=text, simulation=simulated)
         profile = home / "robot-native.json"
         if step.get("ask"):
-            result = {"ok":True, "result_type":"clarification", "answer":step["ask"], "voice_draft":step["draft"]}
+            result = {"ok":True, "result_type":"clarification", "answer":step["ask"], "voice_draft":step.get("draft")}
         elif not simulated and not profile.is_file():
             result = {"result_type": "unavailable", "ok": False,
                       "answer": "机器人 Skill 已启用，真实平台的授权尚未配置。可以加上“离线模拟：”体验。"}
@@ -295,7 +299,8 @@ def register_robot(ctx, *, production):
 
     def prepare_voice_request(turn_id, text, payload):
         with lock:
-            done = turn_id in confirmed_replies
+            done = turn_id in confirmed_replies or any(
+                item[0] == turn_id and item[2].get("converse") for item in turns.values())
             single = turn_id in focused
         if done:
             for key in ("tools", "tool_choice", "parallel_tool_calls", "functions", "function_call"):

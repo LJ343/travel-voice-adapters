@@ -120,10 +120,20 @@ class RobotOffline(unittest.TestCase):
             self.assertEqual(ask("让行行李机器人去示例台")["real_dispatches"], 1)
             posted.clear()
 
-            for ordinary in ("到哪儿了", "到了吗", "我要喝水", "给我送餐", "确认配送"):
+            for ordinary in ("到哪儿了", "到了吗", "给我送餐", "我想吃附近推荐的面"):
                 unrelated = str(uuid4())
                 self.assertIsNone(hooks["pre_llm_call"](session_id=unrelated,turn_id=unrelated,user_message=ordinary))
                 self.assertIsNone(hooks["transform_llm_output"](turn_id=unrelated))
+
+            for wish in ("我要喝茶", "离线模拟：我想吃点东西", "想喝牛奶"):
+                turn = str(uuid4())
+                hint = hooks["pre_llm_call"](session_id=turn,turn_id=turn,user_message=wish)
+                self.assertIn("聊天",hint["context"])
+                payload = {"tools":[{"function":{"name":"robot_platform_dispatch"}}]}
+                hooks["transform_llm_output"].prepare_voice_request(turn,wish,payload)
+                self.assertFalse(payload)
+                self.assertTrue(json.loads(hooks["tool"]({},session_id=turn))["out_of_scope"])
+                self.assertIsNone(hooks["transform_llm_output"](turn_id=turn))
 
             # The missing-field turn should only produce a short reply. The
             # next turn must still see the device without a tool round trip.
@@ -137,6 +147,14 @@ class RobotOffline(unittest.TestCase):
                 self.assertIn("配送机器人一",transform(turn_id=turn))
             self.assertIn("确认配送",ask("样本商店送到示例大厅","quick")["answer"])
             self.assertFalse(posted)
+            for wish in ("想吃面", "我想喝茶", "我们要吃点心"):
+                ask("让配送机器人二送货","wish")
+                self.assertIn("配送吗",ask(wish,"wish")["answer"])
+                self.assertIn("哪里取",ask("是的","wish")["answer"])
+                self.assertIn("确认配送",ask("样本商店送到示例大厅","wish")["answer"])
+                self.assertIn("配送吗",ask(wish,"wish")["answer"])
+                self.assertIn("未下发",ask("确认配送","wish")["answer"])
+            self.assertFalse(posted)
             route = "让配送机器人在临时站取件再送到示例大厅"
             self.assertIn("多台",ask(route, "one")["answer"])
             self.assertIn("取货点",ask("配送机器人一", "one")["answer"])
@@ -148,7 +166,7 @@ class RobotOffline(unittest.TestCase):
             self.assertEqual(posted[0]["robotId"],"courier-1")
             self.assertEqual(posted[0]["parameters"],dict(deliveryMode="REMOTE",pickupPointId="start",
                                                           destinationPointId="end",loadingCode="",unloadingCode=""))
-            self.assertTrue(ask("确认配送","one")["out_of_scope"])
+            self.assertIn("未下发",ask("确认配送","one")["answer"])
             for _ in range(2):
                 result = ask("查配送机器人一的任务状态","one")
                 self.assertIn("任务",result["answer"])
