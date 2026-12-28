@@ -44,7 +44,7 @@ def voice_answer(result):
 
 class FixtureClient:
     base_url = "https://offline.invalid"
-    config = {"application_code": "hermes-robot-simulation", "state_namespace": "dialog-fixtures"}
+    config = {"voice_dispatch": True, "application_code": "hermes-robot-simulation", "state_namespace": "dialog-fixtures"}
 
     def assert_write_allowed(self):
         pass

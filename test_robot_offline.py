@@ -31,6 +31,24 @@ class RobotOffline(unittest.TestCase):
             self.assertEqual(0, response["real_dispatches"])
             self.assertEqual(0, response["real_platform_calls"])
             self.assertEqual(response["answer"], hooks["transform_llm_output"](turn_id="a"))
+            # Simulated commands must also check status just before submission.
+            original = Path.read_text
+            def busy_snapshot(path, *args, **kwargs):
+                text = original(path, *args, **kwargs)
+                if path.name != "offline-example.json":
+                    return text
+                data = json.loads(text)
+                robot = data["robots"][0]
+                robot.update(name="行李机器人", workStatus="BUSY", currentTaskId="occupied")
+                data["task_options"].insert(0,dict(robotId=robot["id"],taskType="CALL",
+                                                  options=[dict(id="example",name="示例台")]))
+                return json.dumps(data)
+            with patch.object(Path, "read_text", busy_snapshot):
+                hooks["pre_llm_call"](session_id="s", turn_id="b", user_message="离线模拟：让行李机器人前往示例台")
+                blocked = json.loads(hooks["tool"]({}, session_id="s", turn_id="b"))
+                self.assertTrue(blocked["simulation"])
+                self.assertIn("未处于可接单", blocked["answer"])
+                self.assertNotIn("fixture_create", original(Path(home)/"robot-native/tool-trace.jsonl"))
             connect.assert_not_called()
 
     def test_live_path_with_mock_transport(self):
